@@ -1,125 +1,76 @@
-# 竞品监控 · 合约 · 俄乌 · 快讯
+# 竞品监控 · 俄乌限定、全球合约精选、俄乌波快讯
 
-每天自动采集 13 家交易所的活动公告和 Telegram 频道，用 AI 抽取活动信息、判断俄罗斯/乌克兰用户能否参与，网页上筛选、人工核实，按周导出与周报同格式的 Excel（4 个 sheet）。
+俄乌活动不限产品，先找明确的参加资格，再分析任务和奖励。全球合约只挑有参考价值的案例，不检查是否收齐。深潮快讯独立采集、分类和导出，不调用模型，也不作为活动周报的模型输入。
 
-另外每 30 分钟增量采集深潮 TechFlow 7×24h 快讯，并筛出与俄罗斯 / 乌克兰 / 波兰相关的快讯，在网页“快讯监控”里查看。
+## 上线前先看
 
-## 本地运行（Mac）
+- **备份后再启动。** 首次启动任一进程都会初始化数据库。`items`、旧 `campaigns`、历史周报与人工记录保留。新增独立活动、消息关联、证据版本和作业表，重新计算预筛，规则初筛可补分析。旧地区标签进入待核实，不直接当成已确认。
+- 先停旧服务和旧定时任务。在单机本地磁盘运行 SQLite，多个容器须挂载同一个 `data/`，不要复制运行中的数据库主文件充当备份。
+- 所有时刻以北京时间安排。周一至周日，主表按首次确认时间，待核实按发现时间，全球案例按来源发布时间。缺失起止时间不判定为进行中。上周的快照不会被本周更新覆盖。
+- 旧的 `AI_PROVIDER`、`NEWS_AI_*`、`SCHEDULE_AT` 等不再控制生产流程。先轮换曾公开过的密钥，**只在服务端配置**，不要把 `.env`、部署说明或实际数据打包进镜像。
 
-```bash
-cd 竞品监控
-.venv/bin/python pipeline.py          # 采集 + 分析一轮（约 3–10 分钟）
-.venv/bin/uvicorn app:app --port 8800 # 打开 http://127.0.0.1:8800
-```
+## 本地验证
 
-网页不需要登录，默认只监听本机；对外访问请用反代 + IP 白名单 / 公司 VPN 控制。
-
-### 打开 AI 分析
-在 `.env` 填 `ANTHROPIC_API_KEY=...`（Claude Console 里创建），然后在网页点“只分析待分析条目”。
-不填 key 时用关键词规则模式：能分出合约/地区相关条目，但中文名、起止时间、奖池等字段要人工补。
-费用控制：`AI_MAX_PER_RUN` 限制每轮最多分析多少条；只有关键词预筛命中的条目才送 AI。
-
-## 数据来源
-
-| 交易所 | 方式 |
-|---|---|
-| Binance | 公告接口 + TG @Binance_Announcements @binance_ru @Binance_UA_official |
-| KuCoin | 公告接口（英/俄）+ TG @Kucoin_News |
-| Bitget | 公告接口 + TG（含乌克兰频道 @bitget_ukraine） |
-| Bitunix / WEEX | 帮助中心（Zendesk）接口；WEEX 另有 TG @WEEX_Official |
-| Bybit | 公告页内嵌数据（官方 API 按国家屏蔽；英文站 / 俄语站分开请求、分页往前翻）+ 俄/乌 TG |
-| LBank | 活动栏目网页 + TG @LBankNews |
-| MEXC / HTX | 无头 Chrome 打开活动页（MEXC 含活动列表与合约标签页）+ TG |
-| Gate | TG @gateio_en（官网 Akamai 拦截，人工补查） |
-| OKX | TG @OKXAnnouncements @okx_ru @okx_ukraine（官网按 IP 显示美国站，不出列表） |
-| BloFin / WhiteBIT 网页 | **人工补查**：Cloudflare 人机验证，按规定不绕过；BloFin TG 已停更、WhiteBIT 走 TG |
-
-Telegram 频道用 `t.me/s/<频道>` 公开预览页采集，每页约 20 条，会带 `?before=<帖子ID>` 往前翻到 `LOOKBACK_DAYS` 之前（最多 `TELEGRAM_MAX_PAGES` 页，默认 10），超出窗口的帖子不入库。
-
-交易所受限国家口径在网页“交易所条款”里维护（存在 `data/exchange_terms.json`）。
-
-## 活动列表页的筛选
-
-活动列表（`/activities`）工具栏支持以下筛选，可叠加使用：
-
-| 筛选 | 参数 | 说明 |
-|---|---|---|
-| 合约 / 俄乌限定 / 全部 | `only=futures\|ruua\|all` | 页签，切换统计口径 |
-| 交易所 | `exchange=Binance` | 13 家中任选一家，或从右侧“各交易所合约活动数”点行筛选 |
-| 时间范围 | `range=7\|30\|90\|ongoing\|custom` | 按活动开始日期筛选：近 N 天开始、进行中（开始 ≤ 今天 ≤ 结束）、自定义日期（配 `date_from` / `date_to`，如 `2026-11-01`） |
-| 俄罗斯资格 | `ru=yes\|no\|unclear` | 可参与 / 不可参与 / 待核实 |
-| 乌克兰资格 | `ua=yes\|no\|unclear` | 可参与 / 不可参与 / 待核实 |
-| 俄乌都可参与 | `both=1` | 勾选后只保留俄罗斯、乌克兰**同时**为“可参与”的活动（可与上面两个下拉叠加） |
-| 核实状态 | `status=待核实\|已核实\|排除` | 人工核实进度 |
-| 关键词 | `q=USDT` | 活动名称、币种、摘要全文匹配 |
-| 统计周 | `week=2026-12-07` | 周一为起点；不选时间范围时按周统计，页面顶部可切“上周 / 这周 / 更早” |
-
-时间范围模式下统计跨全部活动（不局限于某一周），因此“导出周报”只对按统计周视图有效；页面上有“清除时间筛选”链接一键切回。
-
-## 活动字段与周报导出（对齐 Claude 周报口径）
-
-活动字段按此前 Claude 周报的 23 列模板落库，AI 分析（`analyze.py` 的 `Analysis`）与人工核实表单（`/item/{id}`）都覆盖这些字段：
-
-活动名称（RU / 原语言）、活动名称（中文）、交易所、地区、活动对象、活动开始、活动结束、活动周期、活动链接、活动目标 `goal`、入口/导向页面 `entry`、活动机制 `mechanism`、产品线 `product_line`、任务类型 `task_type`、用户门槛 `threshold`、奖励类型 `reward_type`、奖池总额 `pool`、奖池分布方式 `pool_dist`、任务详情 `task_detail`、激励策略归纳 `strategy`、活动分析小结 `summary`、核实情况 `status`、证据 `region_quote`。
-
-- 活动列表（`/activities`）表格列：交易所、活动（名称 + 小结 + 对象/门槛）、产品线 / 任务、时间（UTC，含周期天数）、奖池、地区、俄、乌、核实、来源；点活动进入 `/item/{id}` 查看全部字段、修改并保存（人工改过的条目不会被 AI 覆盖）。
-- 导出（`/export?week=周一日期`，`export_xlsx.py`）4 个 sheet：
-  1. **合约活动**：23 列与周报模板一致（最后两列为 核实情况 / 证据）；旧数据缺的字段留空。
-  2. **俄乌限定活动**：只列地区限定或待核实的活动（交易所 / 原文名 / 中文名 / 限定地区 / 俄 / 乌 / 起止 / 奖池 / 机制 / 证据 / 活动链接 / 其他链接 / 核实情况）。
-  3. **覆盖范围与核实说明**：按 13 家交易所逐行给出「本周新上线合约活动」数量、本周各采集来源的结果（条数 / 新增 / 失败原因）与人工补查说明，末尾附口径。
-  4. **总结与建议**：统计周、口径、整体情况（各交易所数量、全球 / 俄乌限定）、俄罗斯 / 乌克兰能否参与（可参与 / 不可参与 / 待核实及对应交易所）、俄乌都可参与数、待人工核实、建议。
-
-## 首页、活动列表与俄乌限定页
-
-- 数据总览（`/`，模板 `overview.html`）：顶部「上周 / 这周」页签（`/?week=周一日期`，默认上周）切换整页统计周，卡片数字与两张柱状图同步切换，卡片备注保留累计值——活动监控：获取活动数（含合约活动数、累计值、累计采集条目数）、俄乌限定活动数及分类型、俄罗斯 / 乌克兰可参与数（合约活动口径，点击分别跳到 `/activities?week=…&only=futures&ru=yes` / `&ua=yes`；乌克兰卡片附“俄乌都可参与”数量）、每日合约活动数柱状图（按活动开始日期，没有则按发布日期）；快讯监控：获取快讯数、相关快讯数及占比、俄罗斯 / 乌克兰 / 波兰各自条数、每日快讯数柱状图（全部 / 其中相关，按北京时间日期）。卡片与列表按钮都带上当前 `week`，点进去看到的是同一周。
-- 活动列表（`/activities`，模板 `list.html`）：按统计周 / 时间范围查看合约活动或全部活动，带筛选、核实入口与周报导出；带 `only=ruua` 参数时渲染俄乌限定模板。旧的 `/?only=ruua` 等带参链接会 303 跳转到 `/activities` 并保留参数。
-- 俄乌限定（`/activities?only=ruua`，独立模板 `ruua.html`）：只看地区范围为俄 / 乌 / 独联体限定或待核实的活动——俄乌限定数、俄罗斯 / 乌克兰可参与数、待核实进度、俄乌资格速览、限定类型与交易所分布，以及限定活动列表（交易所 / 时间范围 / 俄罗斯资格 / 乌克兰资格 / 俄乌都可参与 / 状态 / 关键词筛选）。
-
-## 快讯监控（深潮 TechFlow 7×24h 快讯）
-
-- 数据源：`https://api.techflowpost.com/api/client/newsflashes`（深潮快讯页同款公开 JSON 接口；官网 www 页有 Cloudflare 人机验证，api 子域直接返回数据，不绕过验证）。
-- 增量：每轮拉最新列表（从新到旧），整页都已入库就停。用 `newsflash_meta.feed_watermark` 记录连续覆盖到的最旧 ID；一轮翻到页数上限还没追平会记断点 `feed_backlog_before`，下一轮从断点继续补到水位为止，停机久了也不会漏。列表接口失败时自动降级到官网 `news-sitemap.xml`（只覆盖近两天、无摘要，后续列表会补全）。
-- 补漏：每轮再用 `俄罗斯` / `乌克兰` / `波兰` 三个关键词拉取，逐页翻到某页全部已入库为止。
-- 回填：按主题记录关键词指纹（`backfill:<主题>`），首次运行或 `NEWSFLASH_TOPICS` 关键词有增删时，自动按接口 total 回填该主题全部历史（约 500 条），无需手动清库。
-- 筛选：标题 + 摘要按主题关键词匹配（见 `config.py` 的 `NEWSFLASH_TOPICS`）：中文按子串，英文按整词（避免 polish 误报），俄文按词首前缀（覆盖变格）；一条可同时命中多个主题，“俄乌”同时归俄罗斯与乌克兰；“俄罗斯”主题包含“白俄罗斯”，与深潮站内搜索口径一致。
-- 调度：网站进程内每 30 分钟自动同步一次（`NEWSFLASH_INTERVAL_MIN=30`，设为 `0` 关闭）。不想依赖网站进程时，用 cron 代替：
-  ```bash
-  */30 * * * * cd /path/竞品监控 && .venv/bin/python newsflash.py >> data/cron.log 2>&1
-  # 强制重新回填历史
-  .venv/bin/python newsflash.py --backfill
-  # 只跑快讯 AI 分析
-  .venv/bin/python newsflash.py --analyze-only
-  ```
-- 每日 `pipeline.py` 也会顺带同步一次快讯。网页入口 `/newsflash`：按主题 / 时间范围 / 关键词筛选、分页（50 条/页）、自动刷新开关（每 60 秒）、导出 CSV（按当前筛选，UTF-8 BOM）、看同步记录、点“立即同步”；侧边栏显示快讯同步状态灯。
-- 可调参数（`.env`）：`NEWSFLASH_INTERVAL_MIN`（默认 30）、`NEWSFLASH_PAGE_SIZE`（50）、`NEWSFLASH_MAX_PAGES`（增量每轮页数上限，4）、`NEWSFLASH_KEYWORD_PAGES`（补漏页数上限，10）、`NEWSFLASH_BACKFILL`（首次回填开关，1）、`NEWSFLASH_BACKFILL_MAX_PAGES`（回填安全上限，50 页 × 100 条）。
-
-## 部署到服务器（Docker）
+Python 3.14，创建虚拟环境后安装 `requirements.txt`。首次安装可从 `.env.example` 建立 `.env`，已有文件只增补需要的字段。`APP_USER`、`APP_PASSWORD`、`APP_SECRET` 均应设置；本机 HTTP 调试使用 `COOKIE_SECURE=0`。运行 Chrome 采集需要安装相应浏览器。
 
 ```bash
-# 服务器上
-git clone / 上传本目录
-cp .env.example .env && vi .env      # 填 API key（可选）
-docker compose up -d --build
-# 每天 9:00 跑一轮（宿主机 crontab -e）
-0 9 * * * cd /path/竞品监控 && docker compose exec -T app python pipeline.py >> data/cron.log 2>&1
+.venv/bin/python -B -m unittest discover -v
+sqlite3 -readonly data/monitor.sqlite '.backup /tmp/monitor-preview.sqlite'
+export DB_PATH=/tmp/monitor-preview.sqlite OMP_ENABLED=0
+.venv/bin/uvicorn app:app --host 127.0.0.1 --port 8800
 ```
 
-对外访问用 Nginx/Caddy 反代到 127.0.0.1:8800 并开 HTTPS；建议再加 IP 白名单或公司 VPN。
-注意：服务器所在国家会影响能拿到的数据（例如 OKX 按 IP 换站点、Bybit API 按国家屏蔽）。
+另开终端设置相同 `DB_PATH` 和 `OMP_ENABLED` 后运行 `.venv/bin/python worker.py all` 消费手动任务。`all` 是本地串行模式，不自动创建定时任务。浏览器访问 `http://127.0.0.1:8800`。没有旧库时可省略备份，使用一个新的空目录下的 `DB_PATH`。不要将测试数据混入生产目录。
 
-## 两套 AI 模型配置
-| 用途 | provider / model | key / base | 单轮上限 |
-|---|---|---|---|
-| 活动分析（公告 / TG 抽取） | `AI_PROVIDER` / `AI_MODEL` | `ANTHROPIC_API_KEY` 或 `OPENAI_API_KEY` + 对应 `*_BASE_URL` | `AI_MAX_PER_RUN` |
-| 快讯分析（深潮 TechFlow） | `NEWS_AI_PROVIDER` / `NEWS_AI_MODEL` | `NEWS_AI_API_KEY` / `NEWS_AI_BASE_URL`（不填沿用左侧） | `NEWS_AI_MAX_PER_RUN` |
+### 验证活动分析接口
 
-两套可以指向不同模型甚至不同中转站。快讯只分析命中俄 / 乌 / 波主题的条目，结果写入 `newsflashes` 的 `ai_summary / ai_impact / ai_level`，在「快讯监控」页展示；未配置快讯模型时只做关键词筛选，不影响采集。
+OMP 与原活动分析共用 `OPENAI_BASE_URL`（完整 HTTPS API 根地址，通常以 `/v1` 结尾）及 `OPENAI_API_KEY`。不读取 `A1_API_KEY` 或快讯凭据，无默认中转地址。终端同名环境变量优先于 `.env`。测试和生产使用相同的接口与模型，`analysis` 是项目内部的配置名。
 
-快讯 AI 有总开关：`NEWS_AI_ENABLED=1/0`（`.env` 默认值），「快讯监控」页右上角的「快讯 AI」开关可随时切换（存 `newsflash_meta.ai_enabled`，优先于 `.env`）。关闭后不再调用 AI，命中判定只看关键词是否包含俄罗斯 / 乌克兰 / 波兰，同步与「分析快讯」按钮都会跳过 AI。
+- `.venv/bin/python -c 'import research; print(research.available())'`：离线检查配置、开关、额度设置和 OMP 可执行文件，不验证密钥是否有效。
+- `.venv/bin/python omp_trial.py --ping`：真实请求，只发测试提示；独立试跑不经过生产开关及每日计数，可能产生费用。`401` 时先核实接口与密钥是否配套，切勿向其他中转试发密钥。
 
-## 换 AI 供应商
-- `AI_PROVIDER=claude`：Anthropic 原生接口，填 `ANTHROPIC_API_KEY`，中转站支持 Anthropic 协议时把地址填 `ANTHROPIC_BASE_URL`（注意 `AI_FALLBACKS=0` 可关掉中转站未必支持的 beta fallback）。
-- `AI_PROVIDER=openai`：OpenAI 兼容 Chat Completions 接口 `/v1/chat/completions`，填 `OPENAI_API_KEY`、`OPENAI_BASE_URL`（到 `/v1`）、`AI_MODEL`。优先用 `response_format=json_schema` 结构化输出，不支持时自动退回纯 JSON 文本解析。
-- `AI_PROVIDER=openai_responses`：OpenAI Responses 接口 `/v1/responses`，同样填 `OPENAI_API_KEY`、`OPENAI_BASE_URL`、`AI_MODEL`；优先 `text.format=json_schema`，不支持时退回纯 JSON 文本。
-- `AI_PROVIDER=none`：只用关键词规则。
-- 其他供应商：在 `analyze.py` 里实现一个带 `analyze(row, detail, terms) -> dict` 的类，在 `get_analyzer()` 注册。
+## 服务器部署
+
+1. 将程序解压至独立的英文路径，例如 `/opt/competitor-monitor`。不要直接覆盖已有服务目录或数据。部分 Docker 构建工具在中文路径下会报 `non-printable ASCII characters`。在项目目录按 `.env.example` 补齐登录账号、密码和随机签名密钥（至少 32 位）。仅通过提供 HTTPS 的反向代理访问 `127.0.0.1:8800`，Compose 强制使用安全 Cookie。建议再限制公司网络或 VPN 访问。
+2. 若有旧数据，先在独立目录保存一致性备份、条款和历史导出。首次试运行建议用副本并设置 `OMP_ENABLED=0`。将数据库置于 `data/monitor.sqlite`，条款为 `data/exchange_terms.json`。
+3. 检查配置、构建、启动。不要同时保留旧版 cron 或旧 Web 进程内调度。
+
+```bash
+docker compose config --quiet
+docker compose build
+docker compose up -d
+docker compose ps
+docker compose logs --tail=30 research news collector reports scheduler
+```
+
+4. 先登录检查「运行记录」和「俄乌限定 → 待核实」。确认目标主机可以读取官方活动详情及 Telegram 公开频道。核对分析平台账单、额度和访问授权后，在 `.env` 填入 `OPENAI_BASE_URL` 和 `OPENAI_API_KEY`，设置 `OMP_ENABLED=1`，初测可设 `OMP_DAILY_LIMIT=3`。执行 `docker compose up -d research`。在「原始条目」挑少数俄乌活动排队分析，逐条对照来源及期次。
+5. 通过后再按需要调大调用上限。运行页检查任务、来源返回、实际 token 用量与重点告警。连续观察至少一周，确认周报、快讯和备份。`docker compose config` 不带 `--quiet` 可能输出实际密钥，不要把结果贴到聊天或日志。
+
+| 服务 | 工作 |
+| --- | --- |
+| app | 登录、查询、人工核实、合并拆分、任务投递、下载 |
+| scheduler | 创建定时任务。快讯默认 30 分钟、俄乌频道每两小时、普通来源每天 07:00、俄乌定向发现与复查每天 08:00 和 18:00、周一 09:00 出上周报告、每日 03:00 备份 |
+| collector | 复用 `collectors/` 的公告接口、公开网页、浏览器和 Telegram 频道，完成后投递研究任务 |
+| research | 唯一注入分析接口地址和密钥的服务，使用 OMP 18.2.0 与 `analysis/gpt-6.2-sol`；模型不可用时保留原始资料 |
+| news | 深潮列表增量、关键词补录、站点地图备用、标题和摘要重分类，独立于活动和模型 |
+| reports | 从同一活动快照生成 Markdown 和四表 Excel，执行一致性备份，旧报告仍可查看 |
+
+## 研究与核实
+
+`research.py` 让 OMP 从登记的俄乌频道和俄语公告目录选线索，从已收录的官方链接中挑选规则页。重点频道的奖励、获奖者、评论/回答抽奖线索会额外进入预筛，避免只依赖“campaign/比赛”等固定词。官方 Bybit `i.bybit.com` 短链仅作为入口，重定向每一跳仍须属于交易所官方域名。静态正文缺规则线索时，按需回退到受控 Playwright 浏览器；仅 HTTPS、官方主页面导航、限制正文长度，遇地区限制、登录或人机验证不绕过。浏览器读取来源会记入运行记录。
+
+这不是开放式全网搜索，也不启用 OMP 任意工具、Shell、文件访问或直接数据库写入。每批最多选择五个链接、两轮；调查口径由 [竞品活动调查规范](omp/competitor-research.md) 注入研究模型。模型只获得本批公开资料摘录，不发送人工备注、快讯或数据库文件；结果须经结构验证和证据校验后才能写入。
+
+- `OMP_BATCH_SIZE` 默认 5（旧 `.env` 中的显式配置优先），单次 OMP 最多运行 300 秒，另留 20 秒退出时间；超时不会自动重试，`GLOBAL_SAMPLE` 默认 8，设为 0 可不选全球案例。`OMP_DAILY_LIMIT` 默认 20，按北京时间统计新 OMP 调用，包含发现、选页和分析；不是中转账单金额硬限额，金额上限需在分析平台配置。相同请求复用结果。异常请求须先核对账单，再到「运行记录」允许下次重试；进行中的调用十分钟内不能释放。
+- 俄乌主表只收整场限定，须关联同一期官方原文、完整资格原句、中文释义、限制对象、期次和两国资格。自动匹配只接受保守的明确句式，其余交人工。频道语言、多国区域、宣传受众、奖励子任务不算整场限定。人工补录应保留官方地址和完整原文，更新前先确认期次。
+- 在活动详情中复核、合并同一期的重复消息或拆出不同活动。合并保留主活动字段，旧记录与关联日志留存，双方需复核。原文变化会使先前确认转待核实，人工编辑不会被模型覆盖。页面显示时间保留来源精度；没有明确日期时查看时间原句。
+- 活动详情可查看最近 20 份已失效材料，仅当前材料可参与核实。「交易所条款」修改时自动保存修改前的版本，可按时间查阅。平台通用条款不会用来推断某一场活动的报名资格。
+- 「只分析已有材料」不会抓网页或同步快讯。「生成周报」不另调模型，复用已保存的策略分析。报告详情的「同版 Excel」下载固定快照，首页导出反映当前数据库。旧报告没有可追溯的历史 Excel 快照。
+
+## 故障与恢复
+
+`data/backups/` 每天存放通过 `quick_check` 的 SQLite 备份和条款副本。另行安排异机复制、保留周期及磁盘监控。告警目前显示在运行页。长期运行时请接入主机已有的监控和值守渠道。因网络或调用限制失败的任务看运行详情；心跳超时五分钟的作业最多领取三次。
+
+恢复时先 `docker compose stop`，将整个 `data/` 保留到独立目录（含日志、导出、WAL 及后续人工修改）。从备份恢复到**新目录**的 `monitor.sqlite` 和 `exchange_terms.json`，校验 `sqlite3 data/monitor.sqlite 'PRAGMA quick_check;'`，保持 OMP 关闭，先启动 app 检查，再恢复其他进程。回退旧版本用迁移前副本和旧镜像，避免旧版自动任务把快讯送入模型。单纯模型故障只需关闭 OMP，无需回滚数据库。
+
+离线验收用 `test_monitor.py`、`test_omp_trial.py`，详见 [开发计划](docs/竞品监控升级与部署计划.md)。`omp_trial.py` 是针对特定旧快照的单独付费实验，非日常调度入口。

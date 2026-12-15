@@ -1,6 +1,8 @@
 """要真浏览器才能打开的页面（MEXC、HTX）。用本机/服务器已装的 Chrome，无头模式，低频访问。"""
+import ipaddress
 import re
 from datetime import datetime, timezone
+from urllib.parse import urlsplit
 
 from config import UA
 from .common import Blocked, item
@@ -21,15 +23,48 @@ class Browser:
         self._b.close()
         self._p.stop()
 
-    def _open(self, url, wait=5000):
+    def _open(self, url, wait=5000, exchange=None):
         pg = self.ctx.new_page()
-        resp = pg.goto(url, wait_until="domcontentloaded", timeout=45000)
-        pg.wait_for_timeout(wait)
-        body = pg.inner_text("body")[:3000]
-        if (resp and resp.status in (401, 403)) or "Access Denied" in body or "Just a moment" in body:
+        if exchange:
+            from evidence import official
+
+            def guard(route):
+                request_url = route.request.url
+                parts = urlsplit(request_url)
+                host = (parts.hostname or "").lower()
+                try:
+                    ip = ipaddress.ip_address(host)
+                    private = ip.is_private or ip.is_loopback or ip.is_link_local
+                except ValueError:
+                    private = host in {"localhost", "localhost.localdomain"} or host.endswith(".local")
+                if (
+                    parts.scheme != "https"
+                    or parts.username
+                    or parts.password
+                    or private
+                    or (route.request.is_navigation_request() and route.request.frame == pg.main_frame
+                        and not official(exchange, request_url, telegram=False))
+                ):
+                    route.abort()
+                else:
+                    route.continue_()
+
+            pg.route("**/*", guard)
+        try:
+            # 活动页可能被非必要资源拖住 DOMContentLoaded；等待实际可见正文而不是全部脚本。
+            resp = pg.goto(url, wait_until="commit" if exchange else "domcontentloaded", timeout=45000)
+            if resp and resp.status >= 400:
+                raise Blocked(f"浏览器打开被拒：HTTP {resp.status}")
+            if exchange:
+                pg.locator("body").wait_for(state="attached", timeout=15000)
+            pg.wait_for_timeout(wait)
+            body = pg.locator("body").evaluate("(el)=>el.innerText.slice(0,3000)")
+            if "Access Denied" in body or "Just a moment" in body:
+                raise Blocked(f"浏览器打开被拒：{url}")
+            return pg
+        except Exception:
             pg.close()
-            raise Blocked(f"浏览器打开被拒：{url}")
-        return pg
+            raise
 
     def links(self, url):
         pg = self._open(url)
@@ -40,9 +75,47 @@ class Browser:
 
     def text(self, url, limit=20000):
         pg = self._open(url, wait=4000)
-        t = pg.inner_text("main") if pg.query_selector("main") else pg.inner_text("body")
-        pg.close()
-        return t[:limit]
+        try:
+            t = pg.inner_text("main") if pg.query_selector("main") else pg.inner_text("body")
+            return t[:limit]
+        finally:
+            pg.close()
+
+    def read_rules(self, exchange, url, limit=40000):
+        """渲染公开规则页。调用方须先做域名 allowlist 检查，最终地址再次校验。"""
+        from evidence import official
+
+        if not official(exchange, url, telegram=False):
+            raise ValueError("非本站公开规则链接")
+        pg = self._open(url, wait=5000, exchange=exchange)
+        try:
+            # Bybit 的文末规则在滚动后才挂载，不能只截取首屏。只滚动，不点击或提交表单。
+            for _ in range(3):
+                if not official(exchange, pg.url, telegram=False):
+                    raise Blocked("规则页跳转到非官方域名")
+                pg.mouse.wheel(0, 1000)
+                pg.wait_for_timeout(1300)
+            final = pg.url
+            if not official(exchange, final, telegram=False):
+                raise Blocked("规则页跳转到非官方域名")
+            body = pg.locator("body").evaluate(
+                "(el,n)=>el.innerText.slice(0,n)", limit, timeout=10000
+            )
+            if len(body.strip()) < 80:
+                raise Blocked("浏览器未取得规则正文")
+            anchors = pg.eval_on_selector_all(
+                "a",
+                "els=>els.map(e=>e.href).filter(Boolean)",
+            )
+            links = []
+            for href in anchors:
+                if official(exchange, href, telegram=False) and href not in links:
+                    links.append(href)
+                if len(links) >= 30:
+                    break
+            return final, body, links
+        finally:
+            pg.close()
 
 
 def mexc(br):

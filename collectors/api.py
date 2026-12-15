@@ -71,6 +71,15 @@ def _dt(v):
     return datetime.fromisoformat(s.replace("Z", "+00:00")) if s else None
 
 
+def bybit_article_url(url, locale):
+    base = "https://announcements.bybit.com"
+    full = url if url.startswith("http") else base + url
+    # 俄语栏目也会返回不带语言的 /article/，默认站点不一定包含该期规则。
+    if locale == "ru-RU" and full.startswith(base + "/article/"):
+        return base + "/ru-RU" + full[len(base):]
+    return full
+
+
 def bybit():
     """公告页内嵌的 __NEXT_DATA__（官方 API 对本机地区屏蔽，不绕过）。自带活动起止时间。
 
@@ -98,7 +107,7 @@ def bybit():
                     break
                 oldest = None
                 for a in lst:
-                    url = a["url"] if a["url"].startswith("http") else "https://announcements.bybit.com" + a["url"]
+                    url = bybit_article_url(a["url"], loc)
                     extra = {k: a.get(k) for k in ("start_date_timestamp", "end_date_timestamp")}
                     pub = a.get("publish_time") or a.get("date_timestamp")
                     d = _dt(pub)

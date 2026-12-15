@@ -1,9 +1,52 @@
+name: competitor-monitor
+x-base: &base
+  build: {context: ., target: base}
+  restart: unless-stopped
+  init: true
+  volumes: ["./data:/app/data"]
+  environment: &shared
+    NEWSFLASH_INTERVAL_MIN: ${NEWSFLASH_INTERVAL_MIN:-30}
+    LOOKBACK_DAYS: ${LOOKBACK_DAYS:-10}
+    USE_BROWSER: ${USE_BROWSER:-1}
+    GLOBAL_SAMPLE: ${GLOBAL_SAMPLE:-8}
+    OMP_DAILY_LIMIT: ${OMP_DAILY_LIMIT:-20}
+    NEWSFLASH_BACKFILL: ${NEWSFLASH_BACKFILL:-1}
 services:
   app:
-    build: .
-    restart: unless-stopped
-    env_file: .env
+    <<: *base
+    environment:
+      <<: *shared
+      PRODUCTION: "1"
+      COOKIE_SECURE: "1"
+      APP_USER: ${APP_USER:?missing APP_USER}
+      APP_PASSWORD: ${APP_PASSWORD:?missing APP_PASSWORD}
+      APP_SECRET: ${APP_SECRET:?missing APP_SECRET}
+    healthcheck:
+      test: ["CMD", "python", "-c", "from urllib.request import urlopen; urlopen('http://127.0.0.1:8800/healthz', timeout=5)"]
+      interval: 30s
+      timeout: 8s
+      retries: 3
     ports:
       - "127.0.0.1:8800:8800"   # 只开本机端口，对外用 Nginx + HTTPS 反代
-    volumes:
-      - ./data:/app/data        # 数据库、导出文件、交易所条款都在这里
+  scheduler:
+    <<: *base
+    command: python worker.py scheduler
+  collector:
+    <<: *base
+    command: python worker.py collector
+  news:
+    <<: *base
+    command: python worker.py news
+  reports:
+    <<: *base
+    command: python worker.py reports
+  research:
+    <<: *base
+    build: {context: ., target: research}
+    command: python worker.py research
+    environment:
+      <<: *shared
+      OPENAI_BASE_URL: ${OPENAI_BASE_URL:-}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      OMP_ENABLED: ${OMP_ENABLED:-0}
+      OMP_BATCH_SIZE: ${OMP_BATCH_SIZE:-5}

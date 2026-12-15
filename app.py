@@ -2,19 +2,19 @@
 
 启动：.venv/bin/uvicorn app:app --host 127.0.0.1 --port 8800
 """
+
 import csv
 import hmac
 import io
 import json
 import re
-import threading
+import os
+import tempfile
 import time
-import traceback
-from contextlib import asynccontextmanager
 from datetime import date, datetime, timedelta, timezone
 from urllib.parse import urlencode
 
-from fastapi import FastAPI, Form, Request
+from fastapi import FastAPI, Form, Request, HTTPException
 from starlette.middleware.sessions import SessionMiddleware
 from fastapi.responses import FileResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
@@ -24,52 +24,21 @@ import config
 import db
 import export_xlsx
 import newsflash
-import pipeline
+import worker
+import events
+import evidence
 import weekly
 from analyze import OK_CN, RESTRICTED_SCOPES, SCOPE_CN, _env
 
+if os.getenv("PRODUCTION") == "1" and (
+    not all(_env(k) for k in ("APP_USER", "APP_PASSWORD", "APP_SECRET"))
+    or len(_env("APP_SECRET")) < 32
+    or _env("COOKIE_SECURE") != "1"
+):
+    raise RuntimeError("生产环境必须设置登录凭据、至少32位签名密钥和安全 Cookie")
 db.init()
+app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
 T = Jinja2Templates(directory=str(config.BASE / "templates"))
-
-
-def _scheduler():
-    """可选：网站进程内每天定时跑（服务器上更推荐用 cron 调 pipeline.py）。"""
-    last = None
-    while True:
-        now = datetime.now()
-        if now.strftime("%H:%M") == config.SCHEDULE_AT and last != now.date():
-            last = now.date()
-            pipeline.run()
-        time.sleep(30)
-
-
-def _newsflash_scheduler():
-    """快讯增量监听：每 NEWSFLASH_INTERVAL_MIN 分钟同步一次（按上次成功时间计算下次到期）。"""
-    interval = max(60, config.NEWSFLASH_INTERVAL_MIN * 60)
-    while True:
-        try:
-            last = newsflash.last_sync_at()
-            now = datetime.now(timezone.utc)
-            due = 0.0 if not last else max(0.0, interval - (now - last).total_seconds())
-            if due > 0:
-                time.sleep(min(due, 300))
-                continue
-            newsflash.sync()
-        except Exception:
-            traceback.print_exc()
-        time.sleep(5)
-
-
-@asynccontextmanager
-async def lifespan(_app):
-    if config.SCHEDULE_AT:
-        threading.Thread(target=_scheduler, daemon=True).start()
-    if config.NEWSFLASH_INTERVAL_MIN > 0:
-        threading.Thread(target=_newsflash_scheduler, daemon=True).start()
-    yield
-
-
-app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan)
 
 
 # ---------- 登录（部署到服务器必须开）----------
@@ -90,9 +59,14 @@ async def require_login(request: Request, call_next):
     return Response("请先登录", status_code=401)
 
 
-app.add_middleware(SessionMiddleware, secret_key=_env("APP_SECRET") or "dev-only-change-me",
-                   session_cookie="jp_session", max_age=14 * 86400, same_site="lax",
-                   https_only=_env("COOKIE_SECURE") == "1")
+app.add_middleware(
+    SessionMiddleware,
+    secret_key=_env("APP_SECRET") or "dev-only-change-me",
+    session_cookie="jp_session",
+    max_age=14 * 86400,
+    same_site="lax",
+    https_only=_env("COOKIE_SECURE") == "1",
+)
 
 
 def _safe_next(nxt):
@@ -106,8 +80,9 @@ def healthz():
 
 @app.get("/login")
 def login_page(req: Request, next: str = "/", err: str = ""):
-    return T.TemplateResponse(req, "login.html", dict(next=_safe_next(next), err=err,
-                                                      configured=bool(_env("APP_PASSWORD"))))
+    return T.TemplateResponse(
+        req, "login.html", dict(next=_safe_next(next), err=err, configured=bool(_env("APP_PASSWORD")))
+    )
 
 
 @app.post("/login")
@@ -131,6 +106,8 @@ def login(req: Request, username: str = Form(""), password: str = Form(""), next
 def logout(req: Request):
     req.session.clear()
     return go("/login")
+
+
 app.mount("/static", StaticFiles(directory=str(config.BASE / "static")), name="static")
 T.env.globals.update(OK_CN=OK_CN, SCOPE_CN=SCOPE_CN, RESTRICTED=RESTRICTED_SCOPES)
 T.env.globals["delta6"] = timedelta(days=6)
@@ -170,9 +147,12 @@ T.env.filters["dt8"] = _dt8
 def _md_inline(v):
     """周报正文：先转义，再把 **加粗** 和 [文字](链接) 变成 HTML。"""
     from markupsafe import Markup, escape
+
     t = str(escape(v or ""))
     t = re.sub(r"\*\*(.+?)\*\*", r"<b>\1</b>", t)
-    t = re.sub(r"\[([^\]]+)\]\((https?://[^)\s]+)\)", r'<a href="\2" target="_blank" rel="noopener">\1</a>', t)
+    t = re.sub(
+        r"\[([^\]]+)\]\((https?://[^)\s]+)\)", r'<a href="\2" target="_blank" rel="noopener">\1</a>', t
+    )
     return Markup(t)
 
 
@@ -182,16 +162,22 @@ T.env.globals["domain"] = weekly.domain
 
 def source_status():
     """侧边栏状态灯：最近一次运行里各交易所来源的结果。ok / manual / fail / none"""
-    manual = {ex for ex, _, _ in config.MANUAL_SOURCES if ex in ("Gate", "BloFin", "WhiteBIT")}
     with db.conn() as c:
-        last = c.execute("SELECT log FROM runs WHERE status!='running' ORDER BY id DESC LIMIT 1").fetchone()
-    log = json.loads(last["log"]) if last else []
+        last = c.execute("SELECT log FROM runs WHERE status!='running' ORDER BY id DESC LIMIT 40").fetchall()
+    logs = [json.loads(r["log"]) for r in last]
     out = []
     for e in config.EXCHANGES:
-        xs = [x for x in log if x["exchange"] == e]
+        xs = next(
+            (
+                items
+                for log in logs
+                if (items := [x for x in log if x["exchange"] == e and not x["source"].startswith("规则")])
+            ),
+            [],
+        )
         if any("失败" in x["status"] for x in xs):
             st = "fail"
-        elif e in manual:
+        elif any(x["status"] != "成功" or not x["n"] for x in xs):
             st = "manual"
         elif xs:
             st = "ok"
@@ -232,397 +218,274 @@ def monday_of(d: date):
 
 
 def weeks():
-    m = monday_of(date.today())
+    m = monday_of(datetime.now(events.BJ).date())
     return [m - timedelta(weeks=i) for i in range(0, 8)]
 
 
-def news_ai_ready():
-    """快讯分析模型是否已配置（NEWS_AI_API_KEY 优先，否则看对应供应商的 key）。"""
-    from dotenv import dotenv_values
-    import os
-    env = dotenv_values(config.BASE / ".env")
-    if env.get("NEWS_AI_API_KEY") or os.getenv("NEWS_AI_API_KEY"):
-        return True
-    prov = config.NEWS_AI_PROVIDER
-    if prov == "claude":
-        k = "ANTHROPIC_API_KEY"
-    elif prov in ("openai", "openai_responses", "responses"):
-        k = "OPENAI_API_KEY"
-    else:
-        return False
-    return bool(env.get(k) or os.getenv(k))
-
-
-def ai_ready():
-    from dotenv import dotenv_values
-    import os
-    env = dotenv_values(config.BASE / ".env")
-    if config.AI_PROVIDER == "claude":
-        k = "ANTHROPIC_API_KEY"
-    elif config.AI_PROVIDER in ("openai", "openai_responses", "responses"):
-        k = "OPENAI_API_KEY"
-    else:
-        return False
-    return bool(env.get(k) or os.getenv(k))
-
-
-def _day(v):
-    try:
-        return date.fromisoformat((v or "")[:10])
-    except ValueError:
-        return None
+def week_of(value):
+    return monday_of(events.day(value) or datetime.now(events.BJ).date())
 
 
 @app.get("/")
-def overview(req: Request, week: str = ""):
-    """首页数据总览：按统计周（上周 / 这周）展示活动与快讯的获取量，以及俄乌波兰相关数量。"""
-    # 兼容旧列表链接：/?only=ruua 等列表参数转到活动列表页（week 只切换本页统计周，不跳转）
-    if any(k in req.query_params for k in ("only", "exchange", "ru", "ua", "both", "status", "q", "range",
-                                           "date_from", "date_to")):
-        return RedirectResponse("/activities?" + req.url.query, status_code=303)
-    today = date.today()
-    this_mon = monday_of(today)
-    last_mon = this_mon - timedelta(weeks=1)
-    try:
-        wk = monday_of(date.fromisoformat(week)) if week else last_mon
-    except ValueError:
-        wk = last_mon
-    if wk not in (this_mon, last_mon):
-        wk = last_mon
-    wk_end = wk + timedelta(days=6)
-    week_mode = "this" if wk == this_mon else "last"
-    week_word = "这周" if week_mode == "this" else "上周"
-
-    def _in_week(r, a, b):
-        d = export_xlsx.campaign_date(r)
-        return bool(d and a <= d <= b)
-
-    with db.conn() as c:
-        items_total = c.execute("SELECT COUNT(*) FROM items").fetchone()[0]
-        camps = c.execute("SELECT k.*, i.published_at FROM campaigns k JOIN items i ON i.id=k.item_id").fetchall()
-        last = c.execute("SELECT * FROM runs ORDER BY id DESC LIMIT 1").fetchone()
-        pending = c.execute("SELECT COUNT(*) FROM items WHERE analyzed=0 AND prefilter!='skip'").fetchone()[0]
-        nf_total = c.execute("SELECT COUNT(*) FROM newsflashes").fetchone()[0]
-        nf_matched = c.execute("SELECT COUNT(*) FROM newsflashes WHERE tags!=''").fetchone()[0]
-        nf_last = c.execute("SELECT * FROM newsflash_runs WHERE status IN ('ok','partial') "
-                            "ORDER BY id DESC LIMIT 1").fetchone()
-        # 快讯按北京时间日期统计（与「快讯监控」页展示口径一致）
-        nf_daily = {r["d"]: (r["n"], r["m"] or 0) for r in c.execute(
-            "SELECT date(created_at, '+8 hours') d, COUNT(*) n, "
-            "SUM(CASE WHEN tags!='' THEN 1 ELSE 0 END) m FROM newsflashes "
-            "WHERE date(created_at, '+8 hours') BETWEEN ? AND ? GROUP BY d",
-            (wk.isoformat(), wk_end.isoformat())).fetchall()}
-        nf_week_tabs = []
-        for lbl, w in (("上周", last_mon), ("这周", this_mon)):
-            we = w + timedelta(days=6)
-            r = c.execute("SELECT COUNT(*) n, SUM(CASE WHEN tags!='' THEN 1 ELSE 0 END) m FROM newsflashes "
-                          "WHERE date(created_at, '+8 hours') BETWEEN ? AND ?",
-                          (w.isoformat(), we.isoformat())).fetchone()
-            nf_week_tabs.append(dict(label=lbl, wk=w.isoformat(), on=(wk == w),
-                                     n=r["n"] or 0, m=r["m"] or 0))
-        nf_topics = []
-        for t in config.NEWSFLASH_TOPICS:
-            n = c.execute("SELECT COUNT(*) FROM newsflashes WHERE tags LIKE ?", (f"%{t}%",)).fetchone()[0]
-            nw = c.execute("SELECT COUNT(*) FROM newsflashes WHERE tags LIKE ? "
-                           "AND date(created_at, '+8 hours') BETWEEN ? AND ?",
-                           (f"%{t}%", wk.isoformat(), wk_end.isoformat())).fetchone()[0]
-            nf_topics.append(dict(name=t, count=n, week=nw))
-
-    live = [r for r in camps if r["status"] != "排除"]
-
-    def _act(rows):
-        fut = [r for r in rows if r["is_futures"]]
-        return dict(
-            total=len(rows), futures=len(fut),
-            ruua=sum(1 for r in rows if r["region_scope"] in RESTRICTED_SCOPES),
-            unclear=sum(1 for r in rows if r["region_scope"] == "unclear"),
-            by_scope=[(k, n) for k, n in
-                      ((k, sum(1 for r in rows if r["region_scope"] == k))
-                       for k in ("ru_only", "ua_only", "ru_ua", "cis", "ca_ua", "unclear")) if n],
-            ru_yes=sum(1 for r in fut if r["ru_ok"] == "yes"),
-            ru_no=sum(1 for r in fut if r["ru_ok"] == "no"),
-            ru_unclear=sum(1 for r in fut if r["ru_ok"] not in ("yes", "no")),
-            ua_yes=sum(1 for r in fut if r["ua_ok"] == "yes"),
-            ua_no=sum(1 for r in fut if r["ua_ok"] == "no"),
-            ua_unclear=sum(1 for r in fut if r["ua_ok"] not in ("yes", "no")),
-            both_yes=sum(1 for r in fut if r["ru_ok"] == "yes" and r["ua_ok"] == "yes"),
-            pending=sum(1 for r in rows if r["status"] == "待核实"),
-        )
-
-    wk_live = [r for r in live if _in_week(r, wk, wk_end)]
-    wk_fut = [r for r in wk_live if r["is_futures"]]
-    act = dict(**_act(wk_live), raw=items_total, cum=_act(live))
-
-    nf_cur = next(t for t in nf_week_tabs if t["on"])
-    nf = dict(total=nf_total, matched=nf_matched, pct=round(nf_matched * 100 / nf_total) if nf_total else 0,
-              week_total=nf_cur["n"], week_matched=nf_cur["m"],
-              week_pct=round(nf_cur["m"] * 100 / nf_cur["n"]) if nf_cur["n"] else 0,
-              topics=nf_topics, last=nf_last)
-
-    # 顶部周切换：上周 / 这周（切换整页统计与两张柱状图）
-    week_tabs = [dict(label=lbl, wk=w, wk_end=w + timedelta(days=6), on=(wk == w), live=(w == this_mon),
-                      n=sum(1 for r in live if r["is_futures"] and _in_week(r, w, w + timedelta(days=6))),
-                      url=f"/?week={w.isoformat()}")
-                 for lbl, w in (("上周", last_mon), ("这周", this_mon))]
-
-    # 每日合约活动数柱状图：可切上周 / 这周（按活动开始日期，没有则按发布日期）
-    tabs = [dict(label=lbl, wk=w.isoformat(), on=(wk == w),
-                 n=sum(1 for r in wk_fut if _in_week(r, w, w + timedelta(days=6))))
-            for lbl, w in (("上周", last_mon), ("这周", this_mon))]
-    cols = []
-    for i in (0, 1, 2, 3, 4, 5, 6):
-        d = wk + timedelta(days=i)
-        cols.append(dict(label="一二三四五六日"[i], date=f"{d:%m/%d}",
-                         n=sum(1 for r in wk_fut if export_xlsx.campaign_date(r) == d),
-                         today=(d == today)))
-    chart = dict(cols=cols, tabs=tabs, max=max([c["n"] for c in cols] + [1]),
-                 total=sum(c["n"] for c in cols), wk=wk, wk_end=wk_end,
-                 is_this=(wk == this_mon))
-
-    # 每日快讯数柱状图（全部 / 其中相关），与活动图共用上周 / 这周切换
-    nf_cols = []
-    for i in (0, 1, 2, 3, 4, 5, 6):
-        d = wk + timedelta(days=i)
-        n, m = nf_daily.get(d.isoformat(), (0, 0))
-        nf_cols.append(dict(label="一二三四五六日"[i], date=f"{d:%m/%d}", n=n, m=m, today=(d == today)))
-    nf_chart = dict(cols=nf_cols, tabs=nf_week_tabs, max=max([c["n"] for c in nf_cols] + [1]),
-                    total=sum(c["n"] for c in nf_cols), matched=sum(c["m"] for c in nf_cols),
-                    wk=wk, wk_end=wk_end, is_this=(wk == this_mon))
-    return T.TemplateResponse(req, "overview.html", dict(
-        act=act, nf=nf, chart=chart, nf_chart=nf_chart, last=last, pending=pending,
-        running=pipeline.is_running(), week_tabs=week_tabs, week_mode=week_mode, week_word=week_word,
-        wk=wk, wk_end=wk_end, wk_iso=wk.isoformat(), day_index=today.weekday() + 1,
-        today_md=f"{today:%m/%d}", weekday_cn="一二三四五六日"[today.weekday()],
-        active="index", page_title="数据总览"))
-
-
 @app.get("/activities")
-def activities(req: Request, week: str = "", exchange: str = "", only: str = "futures", ru: str = "",
-               ua: str = "", both: str = "", status: str = "", q: str = "", range: str = "",
-               date_from: str = "", date_to: str = ""):
-    today = date.today()
-    this_mon = monday_of(today)
-    last_mon = this_mon - timedelta(weeks=1)
-    try:
-        wk = monday_of(date.fromisoformat(week)) if week else last_mon       # 默认上一周
-    except ValueError:
-        wk = last_mon
-    week_mode = "this" if wk == this_mon else ("last" if wk == last_mon else "older")
-
-    # 时间筛选：默认按统计周；可选近 N 天 / 进行中 / 自定义日期（跨全部活动，按活动开始日期，没有则按发布日期）
-    range = range if range in ("7", "30", "90", "ongoing", "custom") else ""
-    range_mode = bool(range)
-    range_label = ""
-    if range_mode:
-        rows = export_xlsx.all_campaigns(include_excluded=True)
-        if range == "custom":
-            d_from = _day(date_from) or (today - timedelta(days=29))
-            d_to = _day(date_to) or today
-            if d_from > d_to:
-                d_from, d_to = d_to, d_from
-            date_from, date_to = d_from.isoformat(), d_to.isoformat()
-            rows = [r for r in rows if (d := export_xlsx.campaign_date(r)) and d_from <= d <= d_to]
-            range_label = f"自定义日期 {d_from:%m/%d} – {d_to:%m/%d}"
-        elif range == "ongoing":
-            def _ongoing(r):
-                sd = export_xlsx.campaign_date(r)
-                ed = _day(r["end_at"])
-                if sd is None or sd > today:
-                    return False
-                if ed is not None:
-                    return ed >= today
-                return sd >= today - timedelta(days=30)   # 未公布结束时间：开始 30 天内算进行中
-            rows = [r for r in rows if _ongoing(r)]
-            range_label = "进行中（开始 ≤ 今天 ≤ 结束；未公布结束时间按开始 30 天内算）"
-        else:
-            n = int(range)
-            d_from, d_to = today - timedelta(days=n - 1), today
-            rows = [r for r in rows if (d := export_xlsx.campaign_date(r)) and d_from <= d <= d_to]
-            range_label = f"近 {n} 天开始（{d_from:%m/%d} – {d_to:%m/%d}）"
-    else:
-        rows = export_xlsx.rows_for_week(wk, include_excluded=True)
-
-    live = [r for r in rows if r["status"] != "排除"]
-    fut = [r for r in live if r["is_futures"]]
-    prev = 0 if range_mode else sum(1 for r in export_xlsx.rows_for_week(wk - timedelta(days=7))
-                                    if r["is_futures"])
-
-    def _ongoing(r):
-        d = export_xlsx.campaign_date(r)
-        ed = _day(r["end_at"])
-        if d is None or d > today:
-            return False
-        if ed is not None:
-            return ed >= today
-        return d >= today - timedelta(days=30)
-
-    ongoing_n = sum(1 for r in fut if _ongoing(r))
-    scope_counts = {
-        "global": sum(1 for r in fut if r["region_scope"] == "global"),
-        "restricted": sum(1 for r in fut if r["region_scope"] in RESTRICTED_SCOPES),
-        "unclear": sum(1 for r in fut if r["region_scope"] == "unclear"),
-        "other": sum(1 for r in fut if r["region_scope"] not in ("global", "unclear", *RESTRICTED_SCOPES)),
-    }
-    stats = dict(
-        futures=len(fut), total=len(live), ongoing=ongoing_n,
-        ru_yes=sum(1 for r in fut if r["ru_ok"] == "yes"),
-        ruua=sum(1 for r in live if r["region_scope"] in RESTRICTED_SCOPES),
-        pending=sum(1 for r in live if r["status"] == "待核实"),
-        verified=sum(1 for r in live if r["status"] == "已核实"),
-        ru_no=sum(1 for r in fut if r["ru_ok"] == "no"),
-        ua_yes=sum(1 for r in fut if r["ua_ok"] == "yes"),
-        ua_no=sum(1 for r in fut if r["ua_ok"] == "no"),
-        ru_open=[e for e in config.EXCHANGES if any(r["exchange"] == e and r["ru_ok"] == "yes" for r in fut)],
-        prev=prev,
-        scope_counts=scope_counts,
-        ruua_by_ex=[(e, n) for e in config.EXCHANGES
-                    if (n := sum(1 for r in live if r["exchange"] == e and r["region_scope"] in RESTRICTED_SCOPES))],
-        by_ex=sorted(((e, sum(1 for r in fut if r["exchange"] == e)) for e in config.EXCHANGES),
-                     key=lambda x: -x[1]))
-    stats["max_ex"] = max([n for _, n in stats["by_ex"]] + [1])
-    stats["scope_total"] = max(sum(scope_counts.values()), 1)
-
-    # 俄乌限定页专用统计（口径：地区范围为俄 / 乌 / 独联体限定，或地区待核实）
-    ruua_scope = [r for r in live if r["region_scope"] in RESTRICTED_SCOPES or r["region_scope"] == "unclear"]
-    stats_ruua = dict(
-        total=len(ruua_scope),
-        restricted=sum(1 for r in ruua_scope if r["region_scope"] in RESTRICTED_SCOPES),
-        unclear=sum(1 for r in ruua_scope if r["region_scope"] == "unclear"),
-        ru_yes=sum(1 for r in ruua_scope if r["ru_ok"] == "yes"),
-        ru_no=sum(1 for r in ruua_scope if r["ru_ok"] == "no"),
-        ru_unclear=sum(1 for r in ruua_scope if r["ru_ok"] not in ("yes", "no")),
-        ua_yes=sum(1 for r in ruua_scope if r["ua_ok"] == "yes"),
-        ua_no=sum(1 for r in ruua_scope if r["ua_ok"] == "no"),
-        ua_unclear=sum(1 for r in ruua_scope if r["ua_ok"] not in ("yes", "no")),
-        pending=sum(1 for r in ruua_scope if r["status"] == "待核实"),
-        verified=sum(1 for r in ruua_scope if r["status"] == "已核实"),
-        ru_open=[e for e in config.EXCHANGES if any(r["exchange"] == e and r["ru_ok"] == "yes" for r in ruua_scope)],
-        by_scope=[(k, n) for k, n in
-                  ((k, sum(1 for r in ruua_scope if r["region_scope"] == k))
-                   for k in ("ru_only", "ua_only", "ru_ua", "cis", "ca_ua", "unclear")) if n],
-        by_ex=[(e, n) for e, n in
-               sorted(((e, sum(1 for r in ruua_scope if r["exchange"] == e)) for e in config.EXCHANGES),
-                      key=lambda x: -x[1]) if n],
-    )
-    stats_ruua["max_ex"] = max([n for _, n in stats_ruua["by_ex"]] + [1])
-    stats_ruua["max_scope"] = max([n for _, n in stats_ruua["by_scope"]] + [1])
-
-    if exchange:
-        rows = [r for r in rows if r["exchange"] == exchange]
-    if only == "futures":
-        rows = [r for r in rows if r["is_futures"]]
-    elif only == "ruua":
-        rows = [r for r in rows if r["region_scope"] in RESTRICTED_SCOPES or r["region_scope"] == "unclear"]
-    if ru:
-        rows = [r for r in rows if r["ru_ok"] == ru]
-    if ua:
-        rows = [r for r in rows if r["ua_ok"] == ua]
-    if both:
-        rows = [r for r in rows if r["ru_ok"] == "yes" and r["ua_ok"] == "yes"]
-    if status:
-        rows = [r for r in rows if r["status"] == status]
-    if q:
-        ql = q.lower()
-        rows = [r for r in rows if ql in f"{r['title']} {r['name_cn']} {r['summary']}".lower()]
-    order = {e: i for i, e in enumerate(config.EXCHANGES)}
-    rows.sort(key=lambda r: (order.get(r["exchange"], 99), r["start_at"] or r["published_at"]))
+def activities(
+    req: Request,
+    week: str = "",
+    only: str = "",
+    tab: str = "",
+    exchange: str = "",
+    q: str = "",
+    region: str = "",
+    range: str = "",
+    date_from: str = "",
+    date_to: str = "",
+    status: str = "",
+    ru: str = "",
+    ua: str = "",
+    both: str = "",
+):
+    home = req.url.path == "/" and not only
+    wk = week_of(week)
+    if tab not in (*events.LABELS, "changes", "all"):
+        tab = {"ruua": "confirmed", "all": "all", "futures": "global"}.get(
+            only, "confirmed" if home else "global"
+        )
     with db.conn() as c:
-        last = c.execute("SELECT * FROM runs ORDER BY id DESC LIMIT 1").fetchone()
-        pending = c.execute("SELECT COUNT(*) FROM items WHERE analyzed=0 AND prefilter!='skip'").fetchone()[0]
-
-    filters = dict(exchange=exchange, only=only, ru=ru, ua=ua, both=both, status=status, q=q,
-                   range=range, date_from=date_from, date_to=date_to)
-
-    def mkurl(**over):
-        """活动列表链接：保留当前筛选条件，可覆盖 week / only / exchange / range 等。"""
-        d = dict(week=wk.isoformat(), **filters)
-        d.update(over)
-        return "/activities?" + urlencode({k: v for k, v in d.items() if v})
-
-    def fut_n(w):
-        return sum(1 for r in export_xlsx.rows_for_week(w) if r["is_futures"])
-
-    # 顶部周切换 Tab：上周 / 这周（固定两个），看更早的周时再补一个“更早”Tab
-    week_tabs = [dict(mode=m, label=lbl, wk=w, wk_end=w + timedelta(days=6), n=fut_n(w),
-                      url=mkurl(week=w.isoformat(), range="", date_from="", date_to=""),
-                      on=(not range_mode and wk == w), live=(m == "this"))
-                 for m, lbl, w in (("last", "上周", last_mon), ("this", "这周", this_mon))]
-    if week_mode == "older":
-        week_tabs.append(dict(mode="older", label="更早", wk=wk, wk_end=wk + timedelta(days=6), n=fut_n(wk),
-                              url=mkurl(), on=not range_mode, live=False))
-    older_weeks = [w for w in weeks()[2:] if w != wk]
-    if week_mode == "older" and wk not in older_weeks:
-        older_weeks = [wk, *older_weeks]
-
-    week_word = "所选范围" if range_mode else {"this": "这周", "last": "上周"}.get(week_mode, "该周")
-    is_ruua_page = only == "ruua"
-    ctx = dict(
-        rows=rows, wk=wk, wk_end=wk + timedelta(days=6), exchanges=config.EXCHANGES,
-        f=dict(**filters), last=last, running=pipeline.is_running(), pending=pending,
-        manual=config.MANUAL_SOURCES, stats=stats, stats_ruua=stats_ruua, ai_ready=ai_ready(),
-        week_tabs=week_tabs, older_weeks=older_weeks, week_mode=week_mode,
-        range_mode=range_mode, range_label=range_label,
-        date_from_val=date_from, date_to_val=date_to,
-        week_word=week_word, scope_word=week_word + "，",
-        today_md=f"{today:%m/%d}", weekday_cn="一二三四五六日"[today.weekday()],
-        day_index=today.weekday() + 1, mkurl=mkurl,
-        page_title="俄乌限定活动" if is_ruua_page else "活动列表",
-        page_h1="俄乌限定活动" if is_ruua_page else "竞品活动列表")
-
-    if is_ruua_page:
-        ctx.update(active="ruua", is_ruua_page=True)
-        return T.TemplateResponse(req, "ruua.html", ctx)
-
-    ctx.update(active="activities", is_ruua_page=False)
-    return T.TemplateResponse(req, "list.html", ctx)
+        all_rows = events.rows(c, include_excluded=True)
+        news = c.execute(
+            "SELECT * FROM newsflashes WHERE tags!='' ORDER BY created_at DESC LIMIT 4"
+        ).fetchall()
+    groups = events.snapshot(wk, all_rows)
+    data = groups.get(tab, [])
+    if tab in ("all", "excluded") or (range and tab != "changes"):
+        data = [
+            x
+            for x in all_rows
+            if x["state"] == tab
+            or (tab == "all" and x["state"] != "excluded")
+            or (tab == "global" and x["state"] != "excluded" and x["is_futures"] and x["featured"])
+        ]
+        if range == "ongoing":
+            data = [x for x in data if x["phase"] == "进行中"]
+        elif range in ("7", "30", "90", "custom"):
+            b = datetime.now(events.BJ).date()
+            a, b = (
+                (events.day(date_from) or date.min, events.day(date_to) or date.max)
+                if range == "custom"
+                else (b - timedelta(days=int(range) - 1), b)
+            )
+            data = [x for x in data if events.day(x["start_at"]) and a <= events.day(x["start_at"]) <= b]
+    for field, value in [
+        ("exchange", exchange),
+        ("region_scope", region),
+        ("status", status),
+        ("ru_ok", "yes" if both == "1" else ru),
+        ("ua_ok", "yes" if both == "1" else ua),
+    ]:
+        if value:
+            data = [x for x in data if x[field] == value]
+    if q:
+        data = [
+            x
+            for x in data
+            if q.casefold()
+            in " ".join(
+                str(x[k]) for k in ("name_cn", "title", "summary", "mechanism", "product_line")
+            ).casefold()
+        ]
+    return T.TemplateResponse(
+        req,
+        "monitor.html",
+        dict(
+            home=home,
+            active="index" if home else ("activities" if tab == "global" else "ruua"),
+            rows=data,
+            groups=groups,
+            tab=tab,
+            wk=wk,
+            weeks=weeks(),
+            news=news,
+            labels=events.LABELS,
+            exchanges=config.EXCHANGES,
+            f=req.query_params,
+            running=worker.busy("collector", "research"),
+        ),
+    )
 
 
 @app.get("/item/{item_id}")
-def item_page(req: Request, item_id: int):
+def item_page(req: Request, item_id: int, event: int = 0):
     with db.conn() as c:
-        r = c.execute("SELECT i.*, k.* FROM items i LEFT JOIN campaigns k ON k.item_id=i.id WHERE i.id=?",
-                      (item_id,)).fetchone()
-    if not r:
-        return go("/")
+        r = c.execute(
+            "SELECT i.*, k.* FROM items i LEFT JOIN campaigns k ON k.item_id=i.id WHERE i.id=?", (item_id,)
+        ).fetchone()
+        if not r:
+            return go("/")
+        related = c.execute(
+            """SELECT e.* FROM events e JOIN event_items m ON e.id=m.event_id
+                                WHERE m.item_id=? AND e.merged_into IS NULL ORDER BY e.id""",
+            (item_id,),
+        ).fetchall()
+        ev = (
+            next((e for e in related if e["id"] == event), None)
+            if event
+            else (related[0] if related else None)
+        )
+        if event and not ev:
+            raise HTTPException(404, "活动已合并或不属于该原文")
+        members = (
+            c.execute(
+                "SELECT i.* FROM items i JOIN event_items m ON m.item_id=i.id WHERE m.event_id=?", (ev["id"],)
+            ).fetchall()
+            if ev
+            else [r]
+        )
+        member_ids = [x["id"] for x in members]
+        docs = events.docs(c, member_ids)
+        archived = c.execute(
+            f"SELECT * FROM documents WHERE current=0 AND item_id IN ({','.join('?' * len(member_ids))}) "
+            "ORDER BY id DESC LIMIT 20", member_ids,
+        ).fetchall()
+        history = (
+            c.execute(
+                "SELECT * FROM event_log WHERE event_id=? ORDER BY id DESC LIMIT 30", (ev["id"],)
+            ).fetchall()
+            if ev
+            else []
+        )
+    r = dict(r)
+    if ev:
+        for key in events.FIELDS:
+            r[key] = ""
+        r.update(json.loads(ev["payload"]))
+        r["edited"] = ev["locked"]
+        if ev["state"] == "pending":
+            r["status"] = "待核实"
+    r["id"] = item_id
     extra = json.loads(r["extra"] or "{}")
-    return T.TemplateResponse(req, "item.html", dict(r=r, extra=extra, terms=config.load_terms().get(r["exchange"]),
-                                                     active="activities"))
+    return T.TemplateResponse(
+        req,
+        "item.html",
+        dict(
+            r=r,
+            extra=extra,
+            terms=config.load_terms().get(r["exchange"]),
+            ev=ev,
+            members=members,
+            related=related,
+            docs=docs,
+            archived=archived,
+            history=history,
+            labels=events.LABELS,
+            active="ruua" if ev and ev["state"] in ("confirmed", "pending", "task") else "activities",
+        ),
+    )
 
 
-EDITABLE = ["name_cn", "start_at", "end_at", "pool", "audience", "goal", "entry", "mechanism",
-            "product_line", "task_type", "reward_type", "pool_dist", "task_detail", "strategy",
-            "threshold", "region_scope", "region_quote", "ru_ok", "ua_ok", "summary", "status", "notes"]
+EDITABLE = [
+    "name_cn",
+    "start_at",
+    "end_at",
+    "pool",
+    "audience",
+    "goal",
+    "entry",
+    "mechanism",
+    "product_line",
+    "task_type",
+    "reward_type",
+    "pool_dist",
+    "task_detail",
+    "strategy",
+    "threshold",
+    "region_scope",
+    "region_quote",
+    "ru_ok",
+    "ua_ok",
+    "summary",
+    "status",
+    "notes",
+    "period",
+    "basis",
+    "explanation",
+    "part",
+]
 
 
 @app.post("/item/{item_id}")
 async def item_save(req: Request, item_id: int):
     form = await req.form()
-    vals = {k: (form.get(k) or "").strip() for k in EDITABLE}
-    vals["is_futures"] = 1 if form.get("is_futures") else 0
-    vals["is_campaign"] = 1 if form.get("is_campaign") else 0
+    eid = int(form.get("event") or 0)
     with db.conn() as c:
-        if not c.execute("SELECT 1 FROM campaigns WHERE item_id=?", (item_id,)).fetchone():
-            c.execute("INSERT INTO campaigns(item_id, analyzer) VALUES(?, 'manual')", (item_id,))
-        sets = ",".join(f"{k}=?" for k in vals)
-        c.execute(f"UPDATE campaigns SET {sets}, edited=1, updated_at=? WHERE item_id=?",
-                  [*vals.values(), db.now_iso(), item_id])
-    return go(f"/item/{item_id}?saved=1")
+        c.execute("BEGIN IMMEDIATE")
+        item = c.execute("SELECT * FROM items WHERE id=?", (item_id,)).fetchone()
+        if not item:
+            raise HTTPException(404)
+        prior = c.execute(
+            """SELECT e.* FROM events e JOIN event_items m ON e.id=m.event_id
+                             WHERE e.id=? AND m.item_id=? AND merged_into IS NULL""",
+            (eid, item_id),
+        ).fetchone()
+        if eid and (not prior or str(prior["revision"]) != form.get("revision")):
+            raise HTTPException(409, "活动已更新，请刷新后重试")
+        if (
+            not eid
+            and c.execute(
+                """SELECT 1 FROM events e JOIN event_items m ON e.id=m.event_id
+                                  WHERE m.item_id=? AND merged_into IS NULL""",
+                (item_id,),
+            ).fetchone()
+        ):
+            raise HTTPException(409, "已有活动，请刷新后重试")
+        data = json.loads(prior["payload"]) if prior else {}
+        data.update({k: (form.get(k) or "").strip() for k in EDITABLE})
+        data.update(
+            is_campaign=int("is_campaign" in form),
+            is_futures=int("is_futures" in form),
+            featured="featured" in form,
+            analyzer="manual",
+            edited=1,
+            regional=True,
+            conflict=False,
+        )
+        if data["region_scope"] not in SCOPE_CN or data["status"] not in ("已核实", "排除", "待核实"):
+            raise HTTPException(422, "核实状态或区域不正确")
+        if any(data[k] and not events.day(data[k]) for k in ("start_at", "end_at")):
+            raise HTTPException(422, "活动日期请使用 YYYY-MM-DD 或 ISO 时间")
+        ids = [m[0] for m in c.execute("SELECT item_id FROM event_items WHERE event_id=?", (eid,))] or [
+            item_id
+        ]
+        source = events.source_document(c, item)
+        data["doc_id"] = int(form["doc_id"]) if form.get("doc_id") else source
+        if form.get("proof_body") or form.get("proof_url"):
+            url, body = (form.get("proof_url") or "").strip(), (form.get("proof_body") or "").strip()
+            if not evidence.official(item["exchange"], url) or not body:
+                raise HTTPException(422, "需要同一家交易所的官方链接和对应原文")
+            data["doc_id"] = events.document(c, item_id, url, body, "manual")
+        eid = events.save(c, ids, data, "manual", eid or None)
+    return go(f"/item/{item_id}?event={eid}&saved=1")
+
+
+@app.post("/events/{eid}/regroup")
+def regroup(eid: int, revision: int = Form(...), other: int = Form(0), detach: int = Form(0)):
+    try:
+        with db.conn() as c:
+            c.execute("BEGIN IMMEDIATE")
+            anchor = events.regroup(c, eid, revision, other, detach)
+    except ValueError as e:
+        raise HTTPException(409, str(e)) from e
+    return go(f"/item/{anchor}?event={eid}")
 
 
 @app.post("/item/{item_id}/reanalyze")
-def item_reanalyze(item_id: int):
-    with db.conn() as c:
-        c.execute("UPDATE campaigns SET edited=0 WHERE item_id=?", (item_id,))
-    log = []
-    pipeline.analyze_pending(log, item_ids=[item_id])
-    return go(f"/item/{item_id}")
+def reanalyze(item_id: int):
+    worker.enqueue("research", {"item_ids": [item_id]})
+    return go("/runs")
 
 
 @app.post("/run")
-def run_now(analyze_only: str = Form("")):
-    if not pipeline.is_running():
-        threading.Thread(target=pipeline.run, kwargs=dict(skip_collect=bool(analyze_only)), daemon=True).start()
-        time.sleep(0.5)
+def run_now(analyze_only: str = Form(""), regional: str = Form("")):
+    worker.enqueue("analyze" if analyze_only else ("regional" if regional else "collect"))
     return go("/runs")
 
 
@@ -630,11 +493,33 @@ def run_now(analyze_only: str = Form("")):
 RUN_TYPES = (("activity", "活动获取"), ("newsflash", "快讯获取"))
 
 
+@app.post("/calls/{cid}/release")
+def release(cid: int):
+    with db.conn() as c:
+        c.execute(
+            """UPDATE omp_calls SET status='released',digest=NULL WHERE id=? AND
+                  (status='unknown' OR (status='started' AND datetime(started)<datetime('now','-10 minutes')))""",
+            (cid,),
+        )
+    return go("/runs")
+
+
 @app.get("/runs")
 def runs(req: Request, type: str = "activity"):
     if type not in dict(RUN_TYPES):
         type = "activity"
     with db.conn() as c:
+        jobs = c.execute("SELECT * FROM jobs ORDER BY id DESC LIMIT 12").fetchall()
+        alerts = worker.alerts(c)
+        usage = c.execute(
+            "SELECT id,started,task,status,usage,error FROM omp_calls ORDER BY status IN ('started','unknown') DESC,id DESC LIMIT 30"
+        ).fetchall()
+        engine = c.execute(
+            "SELECT note FROM worker_status WHERE role='research' AND datetime(heartbeat)>=datetime('now','-2 minutes')"
+        ).fetchone()
+        calls = c.execute(
+            "SELECT count(*) FROM omp_calls WHERE day=?", (str(datetime.now(events.BJ).date()),)
+        ).fetchone()[0]
         counts = {
             "activity": c.execute("SELECT COUNT(*) FROM runs").fetchone()[0],
             "newsflash": c.execute("SELECT COUNT(*) FROM newsflash_runs").fetchone()[0],
@@ -645,49 +530,90 @@ def runs(req: Request, type: str = "activity"):
         else:
             rs = c.execute("SELECT * FROM runs ORDER BY id DESC LIMIT 20").fetchall()
             act_runs = [dict(r) | {"log": json.loads(r["log"] or "[]")} for r in rs]
-    return T.TemplateResponse(req, "runs.html", dict(
-        type=type, run_types=[(k, lbl, counts[k]) for k, lbl in RUN_TYPES],
-        runs=act_runs, nf_runs=nf_runs,
-        running=pipeline.is_running() if type == "activity" else newsflash.is_running(),
-        active='runs'))
+    return T.TemplateResponse(
+        req,
+        "runs.html",
+        dict(
+            type=type,
+            run_types=[(k, lbl, counts[k]) for k, lbl in RUN_TYPES],
+            runs=act_runs,
+            nf_runs=nf_runs,
+            running=worker.busy("collector", "research") if type == "activity" else worker.busy("news"),
+            jobs=jobs,
+            usage=usage,
+            tasks=worker.LABELS,
+            alerts=alerts,
+            engine=engine[0] if engine else "未检测到研究进程",
+            calls=calls,
+            daily=config.OMP_DAILY_LIMIT,
+            active="runs",
+        ),
+    )
 
 
 @app.get("/items")
 def all_items(req: Request, exchange: str = "", pf: str = "", q: str = ""):
     sql, args = "SELECT * FROM items WHERE 1=1", []
     if exchange:
-        sql += " AND exchange=?"; args.append(exchange)
+        sql += " AND exchange=?"
+        args.append(exchange)
     if pf:
-        sql += " AND prefilter=?"; args.append(pf)
+        sql += " AND prefilter=?"
+        args.append(pf)
     if q:
-        sql += " AND (title LIKE ? OR text LIKE ?)"; args += [f"%{q}%", f"%{q}%"]
+        sql += " AND (title LIKE ? OR text LIKE ?)"
+        args += [f"%{q}%", f"%{q}%"]
     with db.conn() as c:
         rows = c.execute(sql + " ORDER BY published_at DESC LIMIT 300", args).fetchall()
-    return T.TemplateResponse(req, "items.html", dict(rows=rows, exchanges=config.EXCHANGES,
-                                                      f=dict(exchange=exchange, pf=pf, q=q), active='items'))
+    return T.TemplateResponse(
+        req,
+        "items.html",
+        dict(rows=rows, exchanges=config.EXCHANGES, f=dict(exchange=exchange, pf=pf, q=q), active="items"),
+    )
 
 
 @app.post("/items/analyze")
 async def items_analyze(req: Request):
     ids = [int(x) for x in (await req.form()).getlist("ids")]
-    if ids and not pipeline.is_running():
-        threading.Thread(target=pipeline.analyze_pending, args=([],), kwargs=dict(item_ids=ids), daemon=True).start()
-    return go("/items")
+    if ids:
+        worker.enqueue("research", {"item_ids": sorted(set(ids))})
+    return go("/runs")
 
 
 @app.get("/terms")
-def terms_page(req: Request):
-    return T.TemplateResponse(req, "terms.html", dict(terms=config.load_terms(), active="terms"))
+def terms_page(req: Request, version: int = 0):
+    with db.conn() as c:
+        versions = c.execute("SELECT id,saved FROM terms_history ORDER BY id DESC").fetchall()
+        if version:
+            row = c.execute("SELECT content FROM terms_history WHERE id=?", (version,)).fetchone()
+            if not row:
+                raise HTTPException(404, "未找到历史条款")
+            terms = json.loads(row[0])
+        else:
+            terms = config.load_terms()
+    return T.TemplateResponse(req, "terms.html", dict(
+        terms=terms, active="terms", versions=versions, version=version,
+    ))
 
 
 @app.post("/terms")
 async def terms_save(req: Request):
     form = await req.form()
-    terms = config.load_terms()
-    for ex in terms:
-        terms[ex]["region"] = (form.get(f"region_{ex}") or "").strip()
-        terms[ex]["basis"] = (form.get(f"basis_{ex}") or "").strip()
-    config.TERMS_FILE.write_text(json.dumps(terms, ensure_ascii=False, indent=1), encoding="utf-8")
+    with db.conn() as c:
+        c.execute("BEGIN IMMEDIATE")
+        terms = config.load_terms()
+        before = events.dump(terms)
+        for ex in terms:
+            for field in ("region", "basis"):
+                key = f"{field}_{ex}"
+                if key in form:
+                    terms[ex][field] = form[key].strip()
+        if before != events.dump(terms):
+            c.execute("INSERT INTO terms_history(saved,content) VALUES(?,?)", (db.now_iso(), before))
+            with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=config.TERMS_FILE.parent,
+                                             delete=False) as tmp:
+                json.dump(terms, tmp, ensure_ascii=False, indent=1)
+            os.replace(tmp.name, config.TERMS_FILE)
     return go("/terms?saved=1")
 
 
@@ -713,45 +639,75 @@ def _nf_filters(scope, topic, days, q):
 
 
 @app.get("/newsflash")
-def newsflash_page(req: Request, topic: str = "", scope: str = "matched", q: str = "",
-                   days: str = "", page: int = 1):
+def newsflash_page(
+    req: Request, topic: str = "", scope: str = "matched", q: str = "", days: str = "", page: int = 1
+):
     where, args = _nf_filters(scope, topic, days, q)
     since7 = (datetime.now(timezone.utc) - timedelta(days=7)).strftime("%Y-%m-%dT%H:%M:%SZ")
     with db.conn() as c:
         filtered_total = c.execute("SELECT COUNT(*) FROM newsflashes" + where, args).fetchone()[0]
         pages = max(1, (filtered_total + NF_PAGE_SIZE - 1) // NF_PAGE_SIZE)
         page = min(max(1, page), pages)
-        rows = c.execute("SELECT * FROM newsflashes" + where +
-                         " ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?",
-                         [*args, NF_PAGE_SIZE, (page - 1) * NF_PAGE_SIZE]).fetchall()
+        rows = c.execute(
+            "SELECT * FROM newsflashes" + where + " ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?",
+            [*args, NF_PAGE_SIZE, (page - 1) * NF_PAGE_SIZE],
+        ).fetchall()
         total = c.execute("SELECT COUNT(*) FROM newsflashes").fetchone()[0]
         matched_total = c.execute("SELECT COUNT(*) FROM newsflashes WHERE tags!=''").fetchone()[0]
-        recent7 = c.execute("SELECT COUNT(*) FROM newsflashes WHERE tags!='' AND created_at>=?",
-                            (since7,)).fetchone()[0]
-        counts = {t: c.execute("SELECT COUNT(*) FROM newsflashes WHERE tags LIKE ?",
-                               (f"%{t}%",)).fetchone()[0] for t in config.NEWSFLASH_TOPICS}
-        counts7 = {t: c.execute("SELECT COUNT(*) FROM newsflashes WHERE tags LIKE ? AND created_at>=?",
-                                (f"%{t}%", since7)).fetchone()[0] for t in config.NEWSFLASH_TOPICS}
-        last_ok = c.execute("SELECT * FROM newsflash_runs WHERE status IN ('ok','partial') "
-                            "ORDER BY id DESC LIMIT 1").fetchone()
+        recent7 = c.execute(
+            "SELECT COUNT(*) FROM newsflashes WHERE tags!='' AND created_at>=?", (since7,)
+        ).fetchone()[0]
+        counts = {
+            t: c.execute("SELECT COUNT(*) FROM newsflashes WHERE tags LIKE ?", (f"%{t}%",)).fetchone()[0]
+            for t in config.NEWSFLASH_TOPICS
+        }
+        counts7 = {
+            t: c.execute(
+                "SELECT COUNT(*) FROM newsflashes WHERE tags LIKE ? AND created_at>=?", (f"%{t}%", since7)
+            ).fetchone()[0]
+            for t in config.NEWSFLASH_TOPICS
+        }
+        last_ok = c.execute(
+            "SELECT * FROM newsflash_runs WHERE status IN ('ok','partial') ORDER BY id DESC LIMIT 1"
+        ).fetchone()
         nf_runs = c.execute("SELECT * FROM newsflash_runs ORDER BY id DESC LIMIT 8").fetchall()
-        pending_ai = c.execute("SELECT COUNT(*) FROM newsflashes WHERE tags!='' AND ai_analyzed=0").fetchone()[0]
     next_at = None
     if config.NEWSFLASH_INTERVAL_MIN > 0 and last_ok and last_ok["started_at"]:
         try:
-            next_at = (datetime.fromisoformat(last_ok["started_at"].replace("Z", "+00:00"))
-                       + timedelta(minutes=config.NEWSFLASH_INTERVAL_MIN)).strftime("%Y-%m-%dT%H:%M:%SZ")
+            next_at = (
+                datetime.fromisoformat(last_ok["started_at"].replace("Z", "+00:00"))
+                + timedelta(minutes=config.NEWSFLASH_INTERVAL_MIN)
+            ).strftime("%Y-%m-%dT%H:%M:%SZ")
         except ValueError:
             next_at = None
     export_qs = urlencode({k: v for k, v in dict(scope=scope, topic=topic, days=days, q=q).items() if v})
-    return T.TemplateResponse(req, "newsflash.html", dict(
-        rows=rows, topics=list(config.NEWSFLASH_TOPICS), topic=topic, scope=scope, q=q, days=days,
-        page=page, pages=pages, filtered_total=filtered_total, export_qs=export_qs,
-        total=total, matched_total=matched_total, recent7=recent7, counts=counts, counts7=counts7,
-        last_ok=last_ok, next_at=next_at, nf_runs=nf_runs, running=newsflash.is_running(),
-        pending_ai=pending_ai, news_ai_ready=news_ai_ready(), news_ai_model=config.NEWS_AI_MODEL,
-        news_ai_enabled=newsflash.ai_enabled(),
-        interval=config.NEWSFLASH_INTERVAL_MIN, active="newsflash"))
+    return T.TemplateResponse(
+        req,
+        "newsflash.html",
+        dict(
+            rows=rows,
+            topics=list(config.NEWSFLASH_TOPICS),
+            topic=topic,
+            scope=scope,
+            q=q,
+            days=days,
+            page=page,
+            pages=pages,
+            filtered_total=filtered_total,
+            export_qs=export_qs,
+            total=total,
+            matched_total=matched_total,
+            recent7=recent7,
+            counts=counts,
+            counts7=counts7,
+            last_ok=last_ok,
+            next_at=next_at,
+            nf_runs=nf_runs,
+            running=worker.busy("news") or newsflash.is_running(),
+            interval=config.NEWSFLASH_INTERVAL_MIN,
+            active="newsflash",
+        ),
+    )
 
 
 @app.get("/newsflash/export")
@@ -759,70 +715,81 @@ def newsflash_export(topic: str = "", scope: str = "matched", q: str = "", days:
     """按当前筛选条件导出快讯 CSV（UTF-8 BOM，Excel 直接打开不乱码）。"""
     where, args = _nf_filters(scope, topic, days, q)
     with db.conn() as c:
-        rows = c.execute("SELECT * FROM newsflashes" + where +
-                         " ORDER BY created_at DESC, id DESC LIMIT 10000", args).fetchall()
+        rows = c.execute(
+            "SELECT * FROM newsflashes" + where + " ORDER BY created_at DESC, id DESC LIMIT 10000", args
+        ).fetchall()
     buf = io.StringIO()
     w = csv.writer(buf)
-    w.writerow(["发布时间(UTC)", "发布时间(北京时间)", "主题", "标题", "摘要", "来源", "分类",
-                "原文链接", "深潮链接", "AI要点", "AI影响", "AI级别"])
+    w.writerow(
+        [
+            "发布时间(UTC)",
+            "发布时间(北京时间)",
+            "主题",
+            "标题",
+            "摘要",
+            "来源",
+            "分类",
+            "原文链接",
+            "深潮链接",
+            "采集方式",
+        ]
+    )
     for r in rows:
-        w.writerow([r["created_at"] or "", _dt8(r["created_at"]), r["tags"] or "", r["title"] or "",
-                    r["abstract"] or "", r["source"] or "", r["category"] or "", r["source_url"] or "",
-                    r["tf_url"] or "", r["ai_summary"] or "", r["ai_impact"] or "", r["ai_level"] or ""])
+        w.writerow(
+            [
+                r["created_at"] or "",
+                _dt8(r["created_at"]),
+                r["tags"] or "",
+                r["title"] or "",
+                r["abstract"] or "",
+                r["source"] or "",
+                r["category"] or "",
+                r["source_url"] or "",
+                r["tf_url"] or "",
+                r["origin"],
+            ]
+        )
     name = f"techflow_newsflash_{datetime.now().strftime('%Y%m%d_%H%M')}.csv"
-    return Response("\ufeff" + buf.getvalue(), media_type="text/csv; charset=utf-8",
-                    headers={"Content-Disposition": f'attachment; filename="{name}"'})
+    return Response(
+        "\ufeff" + buf.getvalue(),
+        media_type="text/csv; charset=utf-8",
+        headers={"Content-Disposition": f'attachment; filename="{name}"'},
+    )
 
 
 @app.post("/newsflash/sync")
 def newsflash_sync():
-    if not newsflash.is_running():
-        threading.Thread(target=newsflash.sync, daemon=True).start()
-        time.sleep(0.4)
+    worker.enqueue("news")
     return go("/newsflash")
-
-
-@app.post("/newsflash/analyze")
-def newsflash_analyze():
-    if newsflash.ai_enabled() and not newsflash.is_running():
-        threading.Thread(target=newsflash.analyze_pending, daemon=True).start()
-        time.sleep(0.3)
-    return go("/newsflash")
-
-
-@app.post("/newsflash/ai-toggle")
-def newsflash_ai_toggle(enabled: str = Form("1")):
-    newsflash.set_ai_enabled(enabled == "1")
-    return go("/newsflash")
-
-
-# ---------- 竞品周报（联网搜索 + 核实）----------
-
-@app.get("/reports")
-def reports_page(req: Request):
-    with db.conn() as c:
-        rows = c.execute("SELECT r.id, r.week, r.status, r.started_at, r.finished_at, r.model, r.step, "
-                         "(SELECT COUNT(*) FROM report_facts f WHERE f.report_id=r.id) n, "
-                         "(SELECT COUNT(*) FROM report_facts f WHERE f.report_id=r.id AND f.status='verified') v, "
-                         "(SELECT COUNT(*) FROM report_facts f WHERE f.report_id=r.id AND f.status='single') s "
-                         "FROM reports r ORDER BY r.id DESC LIMIT 30").fetchall()
-    return T.TemplateResponse(req, "reports.html", dict(
-        rows=rows, weeks=weeks(), default_week=weeks()[1], running=weekly.is_running(),
-        ai_ok=bool(weekly._env("OPENAI_API_KEY")), model=config.REPORT_AI_MODEL, active="reports"))
 
 
 @app.post("/reports/run")
 def reports_run(week: str = Form("")):
-    try:
-        wk = monday_of(date.fromisoformat(week))
-    except ValueError:
-        wk = weeks()[1]
-    if weekly.is_running():
-        return go("/reports")
-    rid = weekly.create(wk)
-    threading.Thread(target=weekly.run, args=(rid,), daemon=True).start()
-    time.sleep(0.3)
-    return go(f"/reports/{rid}")
+    worker.enqueue("weekly", {"week": str(week_of(week))})
+    return go("/reports")
+
+
+@app.get("/reports")
+def reports_page(req: Request):
+    with db.conn() as c:
+        rows = c.execute(
+            "SELECT r.id, r.week, r.status, r.started_at, r.finished_at, r.model, r.step, "
+            "(SELECT COUNT(*) FROM report_facts f WHERE f.report_id=r.id) n, "
+            "(SELECT COUNT(*) FROM report_facts f WHERE f.report_id=r.id AND f.status='verified') v, "
+            "(SELECT COUNT(*) FROM report_facts f WHERE f.report_id=r.id AND f.status='single') s "
+            "FROM reports r ORDER BY r.id DESC LIMIT 30"
+        ).fetchall()
+    return T.TemplateResponse(
+        req,
+        "reports.html",
+        dict(
+            rows=rows,
+            weeks=weeks(),
+            default_week=weeks()[1],
+            running=worker.busy("reports"),
+            active="reports",
+        ),
+    )
 
 
 @app.get("/reports/{rid}")
@@ -830,14 +797,36 @@ def report_page(req: Request, rid: int, show: str = "used"):
     r, facts = weekly.load(rid)
     if not r:
         return go("/reports")
-    counts = {k: sum(f["status"] == k for f in facts) for k in ("verified", "single", "unsupported",
-                                                                 "out_of_week", "unreadable", "pending")}
+    counts = {
+        k: sum(f["status"] == k for f in facts)
+        for k in ("verified", "single", "unsupported", "out_of_week", "unreadable", "pending")
+    }
     shown = facts if show == "all" else [f for f in facts if f["status"] in ("verified", "single")]
     content = json.loads(r["content"]) if r["content"] else None
-    return T.TemplateResponse(req, "report.html", dict(
-        r=r, facts=facts, shown=shown, show=show, counts=counts, content=content,
-        topic_cn=weekly.TOPIC_CN, status_cn=weekly.STATUS_CN, week_end=date.fromisoformat(r["week"]) + timedelta(days=6),
-        active="reports"))
+    used = {
+        i
+        for section in (content or {}).get("sections", [])
+        for item in section["items"]
+        for i in item.get("fact_ids", [])
+    }
+    shown = facts if show == "all" else [x for x in facts if x["id"] in used]
+    return T.TemplateResponse(
+        req,
+        "report.html",
+        dict(
+            r=r,
+            facts=facts,
+            shown=shown,
+            show=show,
+            counts=counts,
+            content=content,
+            used=len(used),
+            topic_cn=weekly.TOPIC_CN,
+            status_cn=weekly.STATUS_CN,
+            week_end=date.fromisoformat(r["week"]) + timedelta(days=6),
+            active="reports",
+        ),
+    )
 
 
 @app.get("/reports/{rid}/download")
@@ -848,8 +837,25 @@ def report_download(rid: int):
     wk = date.fromisoformat(r["week"])
     name = f"BingX俄乌竞品周报_{wk:%Y-%m-%d}至{wk + timedelta(days=6):%m-%d}.md"
     from urllib.parse import quote
-    return Response(r["markdown"], media_type="text/markdown; charset=utf-8",
-                    headers={"Content-Disposition": f"attachment; filename*=UTF-8''{quote(name)}"})
+
+    return Response(
+        r["markdown"],
+        media_type="text/markdown; charset=utf-8",
+        headers={"Content-Disposition": f"attachment; filename*=UTF-8''{quote(name)}"},
+    )
+
+
+@app.get("/reports/{rid}/excel")
+def frozen_excel(rid: int):
+    with db.conn() as c:
+        row = c.execute(
+            "SELECT data,week FROM report_snapshots JOIN reports ON reports.id=report_id WHERE report_id=?",
+            (rid,),
+        ).fetchone()
+    if not row:
+        raise HTTPException(404)
+    path = export_xlsx.build(date.fromisoformat(row["week"]), json.loads(row["data"]))
+    return FileResponse(path, filename=path.name)
 
 
 @app.get("/export")
@@ -858,5 +864,5 @@ def export(week: str):
         wk = date.fromisoformat(week)
     except ValueError:
         return go("/activities")
-    path = export_xlsx.build(wk)
+    path = export_xlsx.build(monday_of(wk))
     return FileResponse(path, filename=path.name)

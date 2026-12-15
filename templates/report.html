@@ -3,6 +3,7 @@
 {% block sub %}<a href="/reports">← 全部周报</a> · 模型 {{ r['model'] }} · 开始 {{ r['started_at']|dt8 }}{% if r['finished_at'] %} · 结束 {{ r['finished_at']|dt8 }}（北京时间）{% endif %}{% endblock %}
 {% block h1 %}俄乌竞品周报 {{ r['week'][5:]|replace('-','/') }} – {{ week_end.strftime('%m/%d') }}{% endblock %}
 {% block actions %}
+  {% if r.model=='活动快照' %}<a class="btn" href="/reports/{{ r.id }}/excel">同版 Excel</a>{% endif %}
   {% if r['status']=='running' %}<span class="btn" disabled><span class="spin"></span>{{ r['step'] or '生成中' }}</span>{% endif %}
   {% if r['markdown'] %}<a class="btn primary" href="/reports/{{ r['id'] }}/download">下载 Markdown</a>{% endif %}
 {% endblock %}
@@ -12,7 +13,7 @@
 
 {% if content %}
 <div class="panel">
-  <div class="panel-head"><h2>周报正文</h2><span class="small muted">已核实 {{ counts.verified }} 条 · 单一来源 {{ counts.single }} 条 · 未写入 {{ counts.unsupported + counts.out_of_week + counts.unreadable }} 条</span></div>
+  <div class="panel-head"><h2>周报正文</h2><span class="small muted">正文引用 {{ used }} 条 · 资料共 {{ facts|length }} 条</span></div>
   <div class="panel-body" style="line-height:1.85;font-size:14px;max-width:880px">
     {% for sec in content.sections %}
       <h3 style="margin:6px 0 10px;font-size:15px">{{ sec.title }}</h3>
@@ -31,7 +32,7 @@
 <div class="panel">
   <div class="panel-head"><h2>事实与核实</h2>
     <div class="tabs">
-      <a href="?show=used" class="{{ 'on' if show!='all' }}">写进周报<b>{{ counts.verified + counts.single }}</b></a>
+      <a href="?show=used" class="{{ 'on' if show!='all' }}">写进周报<b>{{ used }}</b></a>
       <a href="?show=all" class="{{ 'on' if show=='all' }}">全部候选<b>{{ facts|length }}</b></a>
     </div>
   </div>

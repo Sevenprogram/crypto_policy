@@ -4,3 +4,11 @@ data/exports
 data/*.log
 __pycache__
 .env
+.env.*
+.git
+部署信息.md
+data/
+!data/exchange_terms.json
+.workbuddy-ai
+docs/
+.DS_Store

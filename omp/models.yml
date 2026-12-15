@@ -1,0 +1,13 @@
+providers:
+  analysis:
+    baseUrl: __ANALYSIS_BASE_URL__
+    apiKey: OMP_RESEARCH_KEY
+    api: openai-responses
+    authHeader: true
+    models:
+      - id: gpt-6.2-sol
+        name: GPT 6.2 Sol
+        reasoning: true
+        input: [text]
+        contextWindow: 64000
+        maxTokens: 8192

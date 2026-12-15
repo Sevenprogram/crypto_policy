@@ -9,16 +9,9 @@
 {% endblock %}
 {% block h1 %}深潮快讯 · 俄乌波筛选{% endblock %}
 {% block actions %}
-  <form method="post" action="/newsflash/ai-toggle" style="margin:0">
-    <input type="hidden" name="enabled" value="{{ '0' if news_ai_enabled else '1' }}">
-    <button class="ai-switch{{ ' on' if news_ai_enabled }}" type="submit" role="switch" aria-checked="{{ 'true' if news_ai_enabled else 'false' }}" title="{{ '当前：AI 分析快讯（点击切换为仅关键词筛选）' if news_ai_enabled else '当前：仅关键词筛选（点击切换为 AI 分析快讯）' }}">
-      <span class="switch-track"><span class="switch-knob"></span></span>快讯 AI
-    </button>
-  </form>
   {% if running %}<span class="btn" disabled><span class="spin"></span>同步中</span>
   {% else %}
   <form method="post" action="/newsflash/sync" style="margin:0"><button class="btn primary">立即同步</button></form>
-  {% if news_ai_enabled %}<form method="post" action="/newsflash/analyze" style="margin:0"><button class="btn" title="用快讯专用模型分析命中主题、还没分析的快讯">分析快讯{% if pending_ai %}（{{ pending_ai }}）{% endif %}</button></form>{% endif %}
   {% endif %}
   <a class="btn" href="/newsflash/export{% if export_qs %}?{{ export_qs }}{% endif %}" title="按当前主题 / 时间 / 关键词筛选导出 CSV">导出 CSV</a>
   <a class="btn" href="https://www.techflowpost.com/newsletter" target="_blank" rel="noopener">深潮 7×24h 快讯<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="M7 17 17 7M8 7h9v9"/></svg></a>
@@ -67,7 +60,7 @@
       <td>
         <a class="t-title" href="{{ r['tf_url'] }}" target="_blank" rel="noopener">{{ r['title'] }}</a>
         {% if r['abstract'] %}<div class="t-desc nf-abs">{{ r['abstract'] }}</div>{% endif %}
-        {% if r['ai_summary'] %}<div class="nf-ai"><span class="tag {{ 'bad' if r['ai_level']=='高' else ('warn' if r['ai_level']=='中' else '') }}">{{ r['ai_level'] or '—' }}</span><span>{{ r['ai_summary'] }}</span>{% if r['ai_impact'] %}<span class="nf-impact">影响：{{ r['ai_impact'] }}</span>{% endif %}</div>{% endif %}
+        <span class="muted small">{{ {"feed":"列表","keyword":"关键词补录","sitemap":"站点地图"}.get(r.origin, r.origin) }}</span>
         <div class="nf-meta">{% if r['category'] %}<span>{{ r['category'] }}</span>{% endif %}<span>深潮 #{{ r['id'] }}</span></div>
       </td>
       <td class="small">{% if r['source_url'] %}<a class="src-link" href="{{ r['source_url'] }}" target="_blank" rel="noopener">{{ r['source'] or '原文' }}<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="M7 17 17 7M8 7h9v9"/></svg></a>{% elif r['source'] %}<span class="muted">{{ r['source'] }}</span>{% else %}<span class="muted">—</span>{% endif %}</td>
@@ -76,7 +69,7 @@
     </tbody>
   </table></div>
   <div class="panel-foot nf-foot">
-    <span>第 {{ page }} / {{ pages }} 页 · 共 {{ filtered_total }} 条 · 主题按标题和摘要关键词筛选（“俄罗斯”含白俄罗斯）{% if not news_ai_enabled %} · 快讯 AI 已关闭，仅按关键词筛选{% elif news_ai_ready %} · 快讯分析模型 {{ news_ai_model }}{% else %} · 快讯分析模型未配置（NEWS_AI_*）{% endif %}</span>
+    <span>第 {{ page }} / {{ pages }} 页 · 共 {{ filtered_total }} 条 · 按关键词筛选</span>
     <div class="pager">
       {% if page > 1 %}<a class="btn sm" href="/newsflash?{{ base_qs }}&page={{ page - 1 }}">← 上一页</a>{% endif %}
       <span class="mono">{{ page }} / {{ pages }}</span>

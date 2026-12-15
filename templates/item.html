@@ -7,16 +7,28 @@
 {% if request.query_params.get('saved') %}<div class="flash ok"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" aria-hidden="true"><path d="m5 12 5 5L20 7"/></svg>已保存。人工修改过的条目不会再被 AI 覆盖。</div>{% endif %}
 <div class="detail-grid">
 <div class="stack-col">
+  {% if ev %}<div class="panel"><div class="panel-head"><h3>活动 #{{ ev.id }} · {{ labels[ev.state] }}</h3><span class="small muted">版本 {{ ev.revision }} · {{ ev.updated_at|dt8 }}</span></div>
+  <div class="panel-body">{{ ev.reason }}{% if ev.locked %} · 人工编辑已锁定{% endif %}
+  {% if r.explanation %}<p>{{ r.explanation }}</p>{% endif %}
+  {% if related|length>1 %}<p>同帖活动：{% for rel in related %}<a class="src-link" href="?event={{ rel.id }}">#{{ rel.id }}</a> {% endfor %}</p>{% endif %}
+  <details><summary>关联原文 {{ members|length }} 条</summary>{% for m in members %}<p><a class="src-link" href="/item/{{ m.id }}?event={{ ev.id }}">#{{ m.id }} {{ m.title }}</a></p>{% endfor %}</details>
+  <details><summary>变更记录</summary>{% for h in history %}<p class="small">{{ h.at|dt8 }} · {{ h.actor }} · {{ h.action }}</p>{% endfor %}</details>
+  <details><summary>合并或拆分</summary>
+  <form class="toolbar" method="post" action="/events/{{ ev.id }}/regroup"><input type="hidden" name="revision" value="{{ ev.revision }}"><input name="other" type="number" min="1" placeholder="要合并的活动编号" required><button class="btn sm" data-confirm="确认同一期？保留本活动信息，合并原文并转待核实。">合并</button></form>
+  {% if members|length>1 %}<form class="toolbar" method="post" action="/events/{{ ev.id }}/regroup"><input type="hidden" name="revision" value="{{ ev.revision }}"><select name="detach" aria-label="拆分原文">{% for m in members %}<option value="{{ m.id }}">原文 #{{ m.id }}</option>{% endfor %}</select><button class="btn sm" data-confirm="拆出为独立活动，两边均转待核实？">拆分</button></form>{% endif %}
+  </details></div></div>{% endif %}
+  {% for d in docs %}<details class="panel"><summary class="panel-head">材料 #{{ d.id }} · {{ d.kind }} · {{ d.captured|dt8 }}</summary><div class="panel-body"><a class="src-link" href="{{ d.url }}" target="_blank" rel="noopener">官方链接</a><pre class="raw">{{ d.body }}</pre></div></details>{% endfor %}
+  {% if archived %}<details class="panel"><summary class="panel-head">历史材料 · 已失效</summary><div class="panel-body">{% for d in archived %}<details><summary>#{{ d.id }} · {{ d.captured|dt8 }} · 原文 #{{ d.item_id }}</summary><p class="small">{{ d.url }}</p><pre class="raw">{{ d.body }}</pre></details>{% endfor %}</div></details>{% endif %}
   <div class="panel">
     <div class="facts">
-      <div><small>开始（UTC）</small><b>{{ r['start_at'] or '未公布' }}</b></div>
-      <div><small>结束（UTC）</small><b>{{ r['end_at'] or '未公布' }}</b></div>
-      <div><small>俄罗斯</small><span class="elig {{ r['ru_ok'] }}">{{ OK_CN.get(r['ru_ok'],'未分析') }}</span></div>
-      <div><small>乌克兰</small><span class="elig {{ r['ua_ok'] }}">{{ OK_CN.get(r['ua_ok'],'未分析') }}</span></div>
+      <div><small>开始</small><b>{{ r['start_at'] or '待核实' }}</b></div>
+      <div><small>结束</small><b>{{ r['end_at'] or '待核实' }}</b></div>
+      {% for country,key in [('俄罗斯','ru_ok'),('乌克兰','ua_ok')] %}<div><small>{{ country }}</small>{% if ev and ev.state=='confirmed' %}<span class="elig {{ r[key] }}">{{ OK_CN[r[key]] }}</span>{% else %}<span class="elig unclear">未确认</span>{% endif %}</div>{% endfor %}
     </div>
     <div class="panel-body">
       <dl class="kv">
         <dt>原文标题</dt><dd>{{ r['title'] }}</dd>
+        {% if r.date_quote %}<dt>活动期原句</dt><dd>{{ r.date_quote }}</dd>{% endif %}
         <dt>活动名称</dt><dd>{{ r['name_cn'] or '—' }}</dd>
         {% if r['product_line'] %}<dt>产品线</dt><dd>{{ r['product_line'] }}</dd>{% endif %}
         {% if r['task_type'] %}<dt>任务类型</dt><dd>{{ r['task_type'] }}</dd>{% endif %}
@@ -31,7 +43,8 @@
         {% if r['task_detail'] %}<dt>任务详情</dt><dd><div class="quote">{{ r['task_detail'] }}</div></dd>{% endif %}
         {% if r['strategy'] %}<dt>激励策略归纳</dt><dd>{{ r['strategy'] }}</dd>{% endif %}
         {% if r['summary'] and r['analyzer'] != 'rules' %}<dt>活动分析小结</dt><dd>{{ r['summary'] }}</dd>{% endif %}
-        <dt>地区范围</dt><dd>{% if r['region_scope'] in RESTRICTED %}<span class="tag line">{{ SCOPE_CN[r['region_scope']] }}</span>{% else %}{{ SCOPE_CN.get(r['region_scope'],'—') }}{% endif %}</dd>
+        <dt>地区范围</dt><dd>{{ SCOPE_CN.get(r.region_scope,'—') if ev and ev.state=='confirmed' else '未确认整场限定' }}</dd>
+        {% if r.date_quote %}<dt>时间原文</dt><dd>{{ r.date_quote }}</dd>{% endif %}
         {% if r['region_quote'] %}<dt>证据</dt><dd><div class="quote">{{ r['region_quote'] }}</div></dd>{% endif %}
         <dt>交易所条款</dt><dd class="small">{{ terms['region'] if terms else '未录入' }}</dd>
         <dt>来源</dt><dd>{% if r['source']=='telegram' %}Telegram @{{ extra.get('channel','') }}{% else %}官网（{{ r['source'] }}）{% endif %} · <a href="{{ r['url'] }}" target="_blank" rel="noopener">{{ r['url'] }}</a></dd>
@@ -48,9 +61,17 @@
 
 <div class="sticky-col">
 <form class="panel" method="post" action="/item/{{ r['id'] }}">
+  <input type="hidden" name="event" value="{{ ev.id if ev else '' }}"><input type="hidden" name="revision" value="{{ ev.revision if ev else '' }}">
   <div class="form-head"><h3>核实与修改</h3>
     <select name="status" aria-label="核实状态">{% for s in ['待核实','已核实','排除'] %}<option {% if (r['status'] or '待核实')==s %}selected{% endif %}>{{ s }}</option>{% endfor %}</select></div>
   <div class="form-body">
+    <div class="frow"><label>期次标识</label><input name="period" type="text" value="{{ r.period or '' }}" placeholder="当期活动名或官方编号"></div>
+    <div class="frow"><label>适用范围</label><select name="part">{% for k,s in [('unknown','尚不确定'),('event','整场活动'),('task','单项奖励或任务')] %}<option value="{{ k }}" {{ 'selected' if r.part==k }}>{{ s }}</option>{% endfor %}</select></div>
+    <div class="frow"><label>限制对象</label><input type="text" name="basis" value="{{ r.basis or '' }}" placeholder="居住地、国籍、认证地区等"></div>
+    <div class="frow"><label>中文释义</label><input type="text" name="explanation" value="{{ r.explanation or '' }}"></div>
+    <div class="frow"><label>证据材料</label><select name="doc_id"><option value="">当前消息</option>{% for d in docs %}<option value="{{ d.id }}" {{ 'selected' if d.id==r.doc_id }}>#{{ d.id }} · {{ d.kind }} · {{ d.captured|dt8 }}</option>{% endfor %}</select></div>
+    <details><summary>补录官方原文</summary><div class="frow"><label>官方链接</label><input type="text" name="proof_url"></div><div class="frow tall"><label>对应原文</label><textarea name="proof_body" rows="4"></textarea></div></details>
+    <label class="chk"><input type="checkbox" name="featured" {{ 'checked' if r.featured }}>纳入全球合约精选</label>
     <div class="fsec">基本信息（对应周报 23 列）</div>
     <div class="frow"><label>类型</label><div style="display:flex;gap:16px"><label class="chk"><input type="checkbox" name="is_campaign" {% if r['is_campaign'] %}checked{% endif %}>是有奖活动</label><label class="chk"><input type="checkbox" name="is_futures" {% if r['is_futures'] %}checked{% endif %}>含合约</label></div></div>
     <div class="frow"><label>中文名</label><input type="text" name="name_cn" value="{{ r['name_cn'] or '' }}"></div>
@@ -77,7 +98,7 @@
     <div class="frow tall"><label>备注</label><textarea name="notes" rows="2" placeholder="核实情况、补充说明">{{ r['notes'] or '' }}</textarea></div>
   </div>
   <div class="form-foot">
-    <button class="btn sm" formaction="/item/{{ r['id'] }}/reanalyze" formnovalidate data-confirm="重新分析会覆盖人工修改，确定吗？">重新分析</button>
+    {% if not r.edited %}<button class="btn sm" formaction="/item/{{ r['id'] }}/reanalyze" formnovalidate>排队核实</button>{% endif %}
     <button class="btn primary">保存</button>
   </div>
 </form>

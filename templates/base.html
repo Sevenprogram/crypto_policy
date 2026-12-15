@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>{% block title %}活动总览{% endblock %} · 竞品监控</title>
 <script>(function(){try{var t=localStorage.getItem("theme");if(!t)t=matchMedia("(prefers-color-scheme: dark)").matches?"dark":"light";document.documentElement.dataset.theme=t}catch(e){document.documentElement.dataset.theme="light"}})();</script>
-<link rel="stylesheet" href="{{ url_for('static', path='css/app.css') }}?v=13">
+<link rel="stylesheet" href="{{ url_for('static', path='css/app.css') }}?v=14">
 </head>
 <body>
 <div class="shell">
@@ -17,8 +17,8 @@
   <nav class="nav" aria-label="主导航">
     <div class="nav-label">导航</div>
     <a href="/" class="{{ 'on' if active=='index' }}">数据总览</a>
-    <a href="/activities" class="{{ 'on' if active=='activities' }}">活动列表</a>
     <a href="/activities?only=ruua" class="{{ 'on' if active=='ruua' }}">俄乌限定</a>
+    <a href="/activities" class="{{ 'on' if active=='activities' }}">全球合约精选</a>
     <a href="/newsflash" class="{{ 'on' if active=='newsflash' }}">快讯监控</a>
     <a href="/reports" class="{{ 'on' if active=='reports' }}">竞品周报</a>
     <a href="/items" class="{{ 'on' if active=='items' }}">原始条目</a>
@@ -27,9 +27,8 @@
   </nav>
   {% set ss = source_status() %}
   <div class="sources">
-    <div class="sources-head"><span>数据来源</span><span>{{ ss|selectattr(1,'equalto','ok')|list|length }} / {{ ss|length }} 正常</span></div>
-    <div class="sources-grid">{% for e, st in ss %}<span title="{{ {'ok':'正常','manual':'需人工补查','fail':'上次失败','none':'暂无数据'}[st] }}"><i class="dot {{ st }}"></i>{{ e }}</span>{% endfor %}</div>
-    <p class="sources-note">黄点需人工补查（人机验证，不绕过）；红点表示上次采集失败。</p>
+    <div class="sources-head"><span>最近采集</span><a href="/runs">查看记录</a></div>
+    <div class="sources-grid">{% for e, st in ss %}<span title="{{ {'ok':'有返回','manual':'空返回、跳过或受限','fail':'上次失败','none':'暂无数据'}[st] }}"><i class="dot {{ st }}"></i>{{ e }}</span>{% endfor %}</div>
     {% set nf_st, nf_txt = newsflash_status() %}
     <p class="sources-note nf-status" title="深潮 TechFlow 7×24h 快讯增量同步状态"><i class="dot {{ nf_st }}"></i>{{ nf_txt }}</p>
   </div>

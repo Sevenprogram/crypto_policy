@@ -1,5 +1,9 @@
 .venv/
 .env
+.env.save*
+.env.local
+.env.production
+data/backups/
 data/*.sqlite*
 data/exports/
 data/*.log

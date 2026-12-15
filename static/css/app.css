@@ -64,6 +64,13 @@ html[data-theme="dark"] {
 
 * { box-sizing: border-box; }
 html, body { margin: 0; }
+@media (max-width: 640px) {
+  .main .stats.monitor-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .monitor-stats .stat { padding: 12px; }
+  .monitor-stats .stat-note { font-size: 11px; }
+  .panel-head, .actions { flex-wrap: wrap; }
+  .main .detail-grid { min-width: 0; }
+}
 html { color-scheme: light; }
 html[data-theme="dark"] { color-scheme: dark; }
 

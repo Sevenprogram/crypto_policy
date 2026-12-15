@@ -10,6 +10,13 @@
 {% endif %}
 {% endblock %}
 {% block body %}
+{% for alert in alerts %}<div class="flash warn">{{ alert }}</div>{% endfor %}
+<section class="panel"><div class="panel-head"><h2>任务队列</h2><form action="/run" method="post"><button class="btn sm" name="analyze_only" value="1">只分析已有材料</button></form></div>
+<div class="table-wrap"><table class="data"><thead><tr><th>提交时间</th><th>任务</th><th>状态</th><th>结果</th></tr></thead><tbody>
+{% for j in jobs %}<tr><td>{{ j.created|dt8 }}</td><td>{{ tasks[j.task] }}</td><td>{{ {'running':'执行中','queued':'排队中','failed':'失败','done':'已完成'}[j.state] }}</td><td>{{ j.note or '' }}</td></tr>{% else %}<tr><td colspan="4">暂无任务</td></tr>{% endfor %}</tbody></table></div></section>
+<details class="panel"><summary class="panel-head">{{ engine }} · 今日 {{ calls }} / {{ daily }} 次</summary>
+{% for u in usage %}<div class="panel-body small">#{{ u.id }} · {{ u.started|dt8 }} · {{ u.task }} · {{ u.status }} · {{ u.usage or u.error or '' }}
+{% if u.status in ['unknown','started'] %}<form method="post" action="/calls/{{ u.id }}/release"><button class="btn sm" data-confirm="确认已核对中转账单？下次相同请求可能产生新费用。">允许下次重试</button></form>{% endif %}</div>{% else %}<div class="empty">暂无调用</div>{% endfor %}</details>
 <div class="toolbar" style="padding:0 0 12px;border-bottom:0">
   <div class="tabs" role="tablist" aria-label="运行记录类型">
     {% for k, lbl, n in run_types %}

@@ -9,29 +9,18 @@ BASE = Path(__file__).resolve().parent
 load_dotenv(BASE / ".env")
 
 DB_PATH = Path(os.getenv("DB_PATH", BASE / "data" / "monitor.sqlite"))
-EXPORT_DIR = BASE / "data" / "exports"
+EXPORT_DIR = DB_PATH.parent / 'exports'
 
-# AI 分析层：claude（Anthropic 原生）/ openai（Chat Completions）/ openai_responses（Responses 协议）/ none（只用关键词规则）
-AI_PROVIDER = os.getenv("AI_PROVIDER", "claude").lower()
-AI_MODEL = os.getenv("AI_MODEL", "claude-opus-5-5")
-AI_EFFORT = os.getenv("AI_EFFORT", "medium")
-AI_FALLBACKS = os.getenv("AI_FALLBACKS", "1") == "1"   # 拒答时服务端自动换模型重试
-AI_MAX_PER_RUN = int(os.getenv("AI_MAX_PER_RUN", "60"))  # 每次最多分析多少条，控制费用
-
-# 快讯分析层（第二个模型，独立于活动分析）：不填则沿用上面的 provider / model / key / base
-NEWS_AI_PROVIDER = (os.getenv("NEWS_AI_PROVIDER") or AI_PROVIDER).lower()
-NEWS_AI_MODEL = os.getenv("NEWS_AI_MODEL") or AI_MODEL
-NEWS_AI_MAX_PER_RUN = int(os.getenv("NEWS_AI_MAX_PER_RUN", "30"))  # 每轮最多分析多少条快讯
-# 快讯 AI 总开关默认值：1 = 命中主题的快讯交给快讯模型分析；0 = 只用关键词（俄罗斯 / 乌克兰 / 波兰）筛选
-NEWS_AI_ENABLED = os.getenv("NEWS_AI_ENABLED", "1") == "1"
-
-# 竞品周报（联网搜索 + 核实）：走 OpenAI Responses 协议的 web_search 工具，默认沿用活动分析模型
-REPORT_AI_MODEL = os.getenv("REPORT_AI_MODEL") or AI_MODEL
+# 研究进程必须明确启用。限制按北京时间自然日、跨进程共享。
+OMP_ENABLED = os.getenv('OMP_ENABLED', '0') == '1'
+OMP_DAILY_LIMIT = max(0, int(os.getenv('OMP_DAILY_LIMIT', '20')))
+OMP_BATCH_SIZE = max(1, min(15, int(os.getenv('OMP_BATCH_SIZE', '5'))))
+GLOBAL_SAMPLE = max(0, int(os.getenv('GLOBAL_SAMPLE', '8')))
+NEWS_AI_ENABLED = False
 
 # 采集
 LOOKBACK_DAYS = int(os.getenv("LOOKBACK_DAYS", "10"))
 USE_BROWSER = os.getenv("USE_BROWSER", "1") == "1"
-SCHEDULE_AT = os.getenv("SCHEDULE_AT", "")  # 例如 "09:00"；留空 = 不在网站进程里定时
 UA = ("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 "
       "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
 
@@ -39,11 +28,14 @@ EXCHANGES = ["Binance", "Bybit", "OKX", "Bitget", "MEXC", "Gate", "KuCoin",
              "HTX", "BloFin", "WEEX", "LBank", "Bitunix", "WhiteBIT"]
 
 # 各交易所受限国家口径（来自周报核实结果，可在网页“交易所条款”里改）
-TERMS_FILE = BASE / "data" / "exchange_terms.json"
+TERMS_FILE = DB_PATH.parent / 'exchange_terms.json'
 
 
 def load_terms():
-    return json.loads(TERMS_FILE.read_text(encoding="utf-8"))
+    source = TERMS_FILE if TERMS_FILE.exists() else BASE / 'data' / 'exchange_terms.json'
+    if not source.exists():
+        source = BASE / 'default_terms.json'
+    return json.loads(source.read_text(encoding="utf-8")) if source.exists() else {x: {} for x in EXCHANGES}
 
 
 # Telegram 公开频道（t.me/s 预览页，无需登录）
@@ -79,7 +71,7 @@ MANUAL_SOURCES = [
 # 官网页面用的公开列表接口（www 站有 Cloudflare 人机验证，api 子域直接返回 JSON）
 TECHFLOW_API = os.getenv("TECHFLOW_API", "https://api.techflowpost.com/api/client/newsflashes")
 TECHFLOW_SITEMAP = os.getenv("TECHFLOW_SITEMAP", "https://www.techflowpost.com/news-sitemap.xml")
-NEWSFLASH_INTERVAL_MIN = int(os.getenv("NEWSFLASH_INTERVAL_MIN", "30"))  # 0 = 关闭网站进程内定时
+NEWSFLASH_INTERVAL_MIN = int(os.getenv("NEWSFLASH_INTERVAL_MIN", "30"))  # 0 = 关闭快讯定时
 NEWSFLASH_PAGE_SIZE = int(os.getenv("NEWSFLASH_PAGE_SIZE", "50"))
 NEWSFLASH_MAX_PAGES = int(os.getenv("NEWSFLASH_MAX_PAGES", "4"))        # 增量每轮最多回看多少页（50 条/页）
 NEWSFLASH_KEYWORD_PAGES = int(os.getenv("NEWSFLASH_KEYWORD_PAGES", "10"))  # 关键词补漏最多翻多少页（遇到已入库即停）
@@ -104,10 +96,18 @@ NEWSFLASH_TOPICS = {
 # 关键词预筛：命中才送 AI，省钱
 FUTURES_KW = [
     "futures", "perpetual", "perp", "contract", "usdt-m", "coin-m", "leverage", "copy trad",
-    "trading competition", "trading contest", "trading challenge", "tradfi", "cfd", "stock futures",
+    "tradfi", "cfd", "stock futures", "copy trading",
     "stock perp", "фьючерс", "фʼючерс", "ф'ючерс", "ф’ючерс", "бессрочн", "контракт", "плеч", "копитрейд",
     "дериватив", "合约", "永续", "股票合约",
 ]
+# 重点俄乌官方频道的奖励型社群活动补漏词。只提高调查优先级，不代表资格判定。
+REGIONAL_REWARD_KW = [
+    "usdt", "btc", "eth", "winner", "winners", "lucky", "comment", "comments",
+    "reply", "replies", "answer", "answers", "draw", "randomly select", "giveaway",
+    "розыгрыш", "победител", "комментар", "ответ", "участвуй", "переможц",
+    "коментар", "відповід", "розіграш", "приз", "奖", "评论", "留言", "抽取",
+]
+
 CAMPAIGN_KW = [
     "share", "win", "reward", "prize", "pool", "bonus", "airdrop", "voucher", "campaign", "event",
     "contest", "competition", "challenge", "carnival", "fest", "giveaway", "raffle", "lucky", "quiz",
@@ -116,7 +116,7 @@ CAMPAIGN_KW = [
     "奖", "活动", "瓜分",
 ]
 REGION_KW = [
-    "russia", "ukraine", "cis", "central asia", "kazakhstan",
+    "russia", "ukraine", "russian", "ukrainian", "cis", "central asia", "kazakhstan",
     "росси", "рф", "снг", "украин", "україн", "казахстан", "только для", "ексклюзивно", "эксклюзивно",
     "俄", "乌克兰", "独联体",
 ]

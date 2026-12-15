@@ -1,16 +1,5 @@
-"""深潮 TechFlow 7x24h 快讯：增量采集 + 俄罗斯 / 乌克兰 / 波兰 筛选（+ 可选 AI 快讯分析）。
+"""深潮快讯：增量、补录和关键词分类，不使用模型。"""
 
-数据源：https://api.techflowpost.com/api/client/newsflashes （深潮官网快讯页同款公开接口）
-  - 增量：每轮拉最新列表（从新到旧），整页都已入库即停；一轮翻到页数上限还没追平时记下断点
-    （newsflash_meta.feed_backlog_before），下一轮从断点继续补，停机久了也不会漏；
-  - 补漏：每轮再用 俄罗斯 / 乌克兰 / 波兰 三个关键词拉取，逐页翻到遇到已入库条目为止；
-  - 回填：按主题记录“关键词指纹”，首次或关键词有变化时回填该主题全部历史（按接口 total 翻页）；
-  - 降级：最新列表接口失败时，改用官网 news-sitemap.xml 兜底（只覆盖近两天、无摘要，后续会补全）；
-  - AI：命中主题的快讯可交给快讯专用模型（NEWS_AI_*）生成要点 / 影响 / 级别。
-
-调度：app.py 进程内每 NEWSFLASH_INTERVAL_MIN 分钟（默认 30）同步一次；
-      也可用 cron 执行 `python newsflash.py`，或随每日 pipeline 一起跑。
-"""
 import hashlib
 import json
 import re
@@ -23,7 +12,6 @@ import httpx
 
 import config
 import db
-from analyze import AnalyzerAuthError, AnalyzerRateLimitError, get_news_analyzer
 from collectors.common import iso
 
 LOCK = threading.RLock()
@@ -74,8 +62,11 @@ def _meta_get(c, key):
 
 
 def _meta_set(c, key, value):
-    c.execute("INSERT INTO newsflash_meta(key,value) VALUES(?,?) "
-              "ON CONFLICT(key) DO UPDATE SET value=excluded.value", (key, str(value)))
+    c.execute(
+        "INSERT INTO newsflash_meta(key,value) VALUES(?,?) "
+        "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+        (key, str(value)),
+    )
 
 
 def _meta_del(c, key):
@@ -95,8 +86,9 @@ def _backfill_state(c, topic):
 def last_sync_at():
     """最近一次成功（或部分成功）同步的开始时间（UTC datetime）；没同步过返回 None。"""
     with db.conn() as c:
-        r = c.execute("SELECT started_at FROM newsflash_runs WHERE status IN ('ok','partial') "
-                      "ORDER BY id DESC LIMIT 1").fetchone()
+        r = c.execute(
+            "SELECT started_at FROM newsflash_runs WHERE status IN ('ok','partial') ORDER BY id DESC LIMIT 1"
+        ).fetchone()
     if not r or not r["started_at"]:
         return None
     try:
@@ -110,8 +102,11 @@ def is_running():
         return True
     since = (datetime.now(timezone.utc) - timedelta(minutes=10)).strftime("%Y-%m-%dT%H:%M:%SZ")
     with db.conn() as c:
-        return bool(c.execute("SELECT 1 FROM newsflash_runs WHERE status='running' AND started_at>=?",
-                              (since,)).fetchone())
+        return bool(
+            c.execute(
+                "SELECT 1 FROM newsflash_runs WHERE status='running' AND started_at>=?", (since,)
+            ).fetchone()
+        )
 
 
 def _get(client, params):
@@ -124,7 +119,7 @@ def _get(client, params):
             if not isinstance(j.get("data"), list):
                 raise ValueError("接口返回格式异常")
             return j
-        except Exception as e:      # 网络偶发断连：等几秒重试
+        except Exception as e:  # 网络偶发断连：等几秒重试
             last = e
             time.sleep(1.2 * (i + 1))
     raise last
@@ -141,36 +136,46 @@ def _row(it):
         abstract=(it.get("abstract") or "").strip(),
         source=(it.get("source") or "").strip(),
         source_url=(it.get("url") or "").strip(),
-        tf_url=f"https://www.techflowpost.com/newsletter/{cid}/{slug}" if slug
-               else f"https://www.techflowpost.com/newsletter/{cid}",
+        tf_url=f"https://www.techflowpost.com/newsletter/{cid}/{slug}"
+        if slug
+        else f"https://www.techflowpost.com/newsletter/{cid}",
         category=(cat.get("name") or "").strip() if isinstance(cat, dict) else "",
         created_at=iso(it.get("created_at")) or "",
     )
 
 
 def _store(c, it, origin, fallback_topic=None):
-    """入库一条；已存在则合并标签、补全/刷新标题摘要等字段。返回 (是否新增, 是否命中主题)。"""
+    """仅以当前正文分类。关键词搜索、站点地图不能覆盖已取得的列表版本。"""
     row = _row(it)
     if not row["title"]:
         return False, False
     tags, matched = classify(row["title"], row["abstract"])
-    if fallback_topic and fallback_topic not in tags:
-        tags.append(fallback_topic)
-        matched[fallback_topic] = ["site-search"]
-    tags = [t for t in TOPICS if t in tags]
-    old = c.execute("SELECT title, abstract, source, source_url, category, created_at, tags, matched "
-                    "FROM newsflashes WHERE id=?", (row["id"],)).fetchone()
+    old = c.execute(
+        "SELECT title, abstract, source, source_url, category, created_at, tags, matched, origin "
+        "FROM newsflashes WHERE id=?",
+        (row["id"],),
+    ).fetchone()
     if old:
-        merged = [t for t in TOPICS if t in set((old["tags"] or "").split(",")) | set(tags)]
-        sets, vals = [], []
-        if ",".join(merged) != (old["tags"] or ""):
-            m = json.loads(old["matched"] or "{}")
-            m.update(matched)
-            sets += ["tags=?", "matched=?"]
-            vals += [",".join(merged), json.dumps(m, ensure_ascii=False)]
+        if origin == "sitemap" or (old["origin"] == "feed" and origin != "feed"):
+            return False, False
+        sets, vals = (
+            ["tags=?", "matched=?", "origin=?"],
+            [",".join(tags), json.dumps(matched, ensure_ascii=False), origin],
+        )
+        if (row["title"], row["abstract"]) != (old["title"], old["abstract"]):
+            sets.extend(
+                [
+                    "ai_summary=NULL",
+                    "ai_impact=NULL",
+                    "ai_level=NULL",
+                    "ai_analyzed=0",
+                    "ai_updated_at=NULL",
+                    "ai_analyzer=NULL",
+                ]
+            )
         # 深潮修正标题/摘要时同步更新；sitemap 降级入库的条目也会在后续列表里补全摘要
         for k in ("title", "abstract", "source", "source_url", "category", "created_at"):
-            if row[k] and row[k] != (old[k] or ""):
+            if (row[k] or k == "abstract") and row[k] != (old[k] or ""):
                 sets.append(f"{k}=?")
                 vals.append(row[k])
         if sets:
@@ -179,9 +184,22 @@ def _store(c, it, origin, fallback_topic=None):
     c.execute(
         "INSERT INTO newsflashes(id,slug,title,abstract,source,source_url,tf_url,category,created_at,"
         "tags,matched,origin,first_seen) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
-        (row["id"], row["slug"], row["title"], row["abstract"], row["source"], row["source_url"],
-         row["tf_url"], row["category"], row["created_at"], ",".join(tags),
-         json.dumps(matched, ensure_ascii=False), origin, db.now_iso()))
+        (
+            row["id"],
+            row["slug"],
+            row["title"],
+            row["abstract"],
+            row["source"],
+            row["source_url"],
+            row["tf_url"],
+            row["category"],
+            row["created_at"],
+            ",".join(tags),
+            json.dumps(matched, ensure_ascii=False),
+            origin,
+            db.now_iso(),
+        ),
+    )
     return True, bool(tags)
 
 
@@ -195,8 +213,8 @@ def _pull_feed(client):
     page_size = config.NEWSFLASH_PAGE_SIZE
     with db.conn() as c:
         wm = _meta_get(c, "feed_watermark")
-        if wm is None:      # 老库升级：以已入库的最旧列表条目作为水位
-            row = c.execute("SELECT MIN(id) AS m FROM newsflashes WHERE origin IN ('feed','sitemap')").fetchone()
+        if wm is None:  # 老库升级：以已入库的最旧列表条目作为水位
+            row = c.execute("SELECT MIN(id) AS m FROM newsflashes WHERE origin='feed'").fetchone()
             wm = row["m"] if row and row["m"] else None
             if wm is not None:
                 _meta_set(c, "feed_watermark", wm)
@@ -206,7 +224,9 @@ def _pull_feed(client):
     page = 1
     if catchup:
         with db.conn() as c:
-            newer = c.execute("SELECT COUNT(*) FROM newsflashes WHERE id > ?", (int(backlog),)).fetchone()[0]
+            newer = c.execute(
+                "SELECT COUNT(*) FROM newsflashes WHERE origin='feed' AND id > ?", (int(backlog),)
+            ).fetchone()[0]
         # 估算断点所在页（向前留一页余量）；落在已入库区间会继续往后翻到断点
         page = max(1, newer // page_size)
     fetched = inserted = matched = 0
@@ -220,6 +240,8 @@ def _pull_feed(client):
         j = _get(client, {"page": page, "page_size": page_size})
         data = j["data"]
         if not data:
+            if page == 1:
+                raise ValueError("列表首页为空，未推进水位")
             caught_up = True
             break
         fetched += len(data)
@@ -227,18 +249,20 @@ def _pull_feed(client):
         page_min = min(page_ids)
         processed_min = page_min if processed_min is None else min(processed_min, page_min)
         reached = watermark is not None and page_min <= watermark
-        new_on_page = 0
         with db.conn() as c:
+            known = c.execute(
+                f"SELECT count(*) FROM newsflashes WHERE origin='feed' AND id IN ({','.join('?' * len(data))})",
+                page_ids,
+            ).fetchone()[0]
             for it in data:
                 is_new, hit = _store(c, it, "feed")
                 if is_new:
-                    new_on_page += 1
                     inserted += 1
                     if hit:
                         matched += 1
-        if new_on_page == 0:
+        if known == len(data):
             if catchup and new_pages == 0 and not reached and len(data) >= page_size:
-                page += 1        # 还在已入库区间，继续往前翻到断点
+                page += 1  # 还在已入库区间，继续往前翻到断点
                 time.sleep(0.25)
                 continue
             caught_up = True
@@ -255,7 +279,7 @@ def _pull_feed(client):
         time.sleep(0.25)
     with db.conn() as c:
         if watermark is None and processed_min is not None:
-            _meta_set(c, "feed_watermark", processed_min)   # 首次建立水位
+            _meta_set(c, "feed_watermark", processed_min)  # 首次建立水位
         if hit_cap and oldest:
             _meta_set(c, "feed_backlog_before", oldest)
         elif caught_up and backlog:
@@ -292,8 +316,10 @@ def _pull_keyword(client, topic, page_size, max_pages, full=False, origin="keywo
     return fetched, inserted, matched
 
 
-_SM_NS = {"sm": "http://www.sitemaps.org/schemas/sitemap/0.9",
-          "news": "http://www.google.com/schemas/sitemap-news/0.9"}
+_SM_NS = {
+    "sm": "http://www.sitemaps.org/schemas/sitemap/0.9",
+    "news": "http://www.google.com/schemas/sitemap-news/0.9",
+}
 
 
 def _parse_sitemap(xml_text):
@@ -311,8 +337,18 @@ def _parse_sitemap(xml_text):
         title = (u.findtext("news:news/news:title", "", _SM_NS) or "").strip()
         pub = (u.findtext("news:news/news:publication_date", "", _SM_NS) or "").strip()
         if title:
-            out.append({"id": int(m.group(1)), "slug": m.group(2), "title": title, "abstract": "",
-                        "source": "", "url": "", "category": None, "created_at": pub})
+            out.append(
+                {
+                    "id": int(m.group(1)),
+                    "slug": m.group(2),
+                    "title": title,
+                    "abstract": "",
+                    "source": "",
+                    "url": "",
+                    "category": None,
+                    "created_at": pub,
+                }
+            )
     return out
 
 
@@ -333,56 +369,7 @@ def _pull_sitemap(client):
 
 
 def ai_enabled():
-    """快讯 AI 总开关：网页开关（newsflash_meta.ai_enabled）优先，否则用 .env 的 NEWS_AI_ENABLED。"""
-    with db.conn() as c:
-        v = _meta_get(c, "ai_enabled")
-    if v in ("0", "1"):
-        return v == "1"
-    return config.NEWS_AI_ENABLED
-
-
-def set_ai_enabled(on):
-    with db.conn() as c:
-        _meta_set(c, "ai_enabled", "1" if on else "0")
-
-
-def analyze_pending(limit=None):
-    """用快讯专用模型（NEWS_AI_* 配置）分析命中主题、尚未分析的快讯。返回 (成功数, 说明)。"""
-    limit = limit or config.NEWS_AI_MAX_PER_RUN
-    if not ai_enabled():
-        return 0, "快讯 AI 已关闭，仅按关键词（俄罗斯 / 乌克兰 / 波兰）筛选"
-    if not LOCK.acquire(blocking=False):
-        return 0, "已有快讯任务在运行"
-    try:
-        analyzer, note = get_news_analyzer()
-        if analyzer is None:
-            return 0, note
-        with db.conn() as c:
-            rows = c.execute("SELECT * FROM newsflashes WHERE tags!='' AND ai_analyzed=0 "
-                             "ORDER BY created_at DESC, id DESC LIMIT ?", (limit,)).fetchall()
-        if not rows:
-            return 0, f"快讯分析器 {analyzer.name}：没有待分析快讯"
-        done = fail = 0
-        for r in rows:
-            try:
-                d = analyzer.analyze_news(dict(r))
-            except AnalyzerAuthError as e:
-                return done, f"快讯 AI 凭证无效：{str(e)[:120]}"
-            except AnalyzerRateLimitError:
-                return done, "快讯 AI 限流，剩余下次再分析"
-            except Exception as e:
-                fail += 1
-                _log(f"快讯分析失败 #{r['id']}: {type(e).__name__} {str(e)[:120]}")
-                continue
-            with db.conn() as c:
-                c.execute("UPDATE newsflashes SET ai_summary=?, ai_impact=?, ai_level=?, ai_analyzed=1, "
-                          "ai_analyzer=?, ai_updated_at=? WHERE id=?",
-                          ((d.get("summary") or "").strip(), (d.get("impact") or "").strip(),
-                           d.get("level") or "", analyzer.name, db.now_iso(), r["id"]))
-            done += 1
-        return done, f"快讯分析器 {analyzer.name}：成功 {done}，失败 {fail}"
-    finally:
-        LOCK.release()
+    return False
 
 
 def sync(force_backfill=False):
@@ -396,20 +383,26 @@ def sync(force_backfill=False):
     status = "ok"
     try:
         with db.conn() as c:
-            run_id = c.execute("INSERT INTO newsflash_runs(started_at,status,msg) VALUES(?,?,?)",
-                               (db.now_iso(), "running", "")).lastrowid
+            run_id = c.execute(
+                "INSERT INTO newsflash_runs(started_at,status,msg) VALUES(?,?,?)",
+                (db.now_iso(), "running", ""),
+            ).lastrowid
         with httpx.Client(headers={"User-Agent": config.UA, "Accept": "application/json"}) as client:
             # 1) 最新列表增量；失败则降级到官网 sitemap
             try:
                 f, i, m = _pull_feed(client)
-                stats["fetched"] += f; stats["inserted"] += i; stats["matched"] += m
+                stats["fetched"] += f
+                stats["inserted"] += i
+                stats["matched"] += m
                 notes.append(f"最新列表 拉取 {f} / 新增 {i} / 命中 {m}")
             except Exception as e:
                 status = "partial"
                 notes.append(f"最新列表失败：{type(e).__name__}: {str(e)[:120]}")
                 try:
                     f, i, m = _pull_sitemap(client)
-                    stats["fetched"] += f; stats["inserted"] += i; stats["matched"] += m
+                    stats["fetched"] += f
+                    stats["inserted"] += i
+                    stats["matched"] += m
                     notes.append(f"降级 sitemap 拉取 {f} / 新增 {i} / 命中 {m}")
                 except Exception as e2:
                     notes.append(f"sitemap 降级失败：{type(e2).__name__}: {str(e2)[:100]}")
@@ -417,9 +410,15 @@ def sync(force_backfill=False):
             # 2) 关键词补漏（逐页翻到遇到已入库条目为止）
             for topic in TOPICS:
                 try:
-                    f, i, m = _pull_keyword(client, topic, page_size=config.NEWSFLASH_PAGE_SIZE,
-                                            max_pages=config.NEWSFLASH_KEYWORD_PAGES)
-                    stats["fetched"] += f; stats["inserted"] += i; stats["matched"] += m
+                    f, i, m = _pull_keyword(
+                        client,
+                        topic,
+                        page_size=config.NEWSFLASH_PAGE_SIZE,
+                        max_pages=config.NEWSFLASH_KEYWORD_PAGES,
+                    )
+                    stats["fetched"] += f
+                    stats["inserted"] += i
+                    stats["matched"] += m
                     notes.append(f"{topic}补漏 +{i}")
                 except Exception as e:
                     status = "partial"
@@ -434,44 +433,48 @@ def sync(force_backfill=False):
                 if not need:
                     continue
                 try:
-                    f, i, m = _pull_keyword(client, topic, page_size=100,
-                                            max_pages=config.NEWSFLASH_BACKFILL_MAX_PAGES,
-                                            full=True, origin="keyword")
-                    stats["fetched"] += f; stats["inserted"] += i; stats["matched"] += m
+                    f, i, m = _pull_keyword(
+                        client,
+                        topic,
+                        page_size=100,
+                        max_pages=config.NEWSFLASH_BACKFILL_MAX_PAGES,
+                        full=True,
+                        origin="keyword",
+                    )
+                    stats["fetched"] += f
+                    stats["inserted"] += i
+                    stats["matched"] += m
                     notes.append(f"{topic}回填 拉取 {f} / 新增 {i}")
                     with db.conn() as c:
-                        _meta_set(c, f"backfill:{topic}",
-                                  json.dumps({"at": db.now_iso(), "fp": fp, "total": f}, ensure_ascii=False))
+                        _meta_set(
+                            c,
+                            f"backfill:{topic}",
+                            json.dumps({"at": db.now_iso(), "fp": fp, "total": f}, ensure_ascii=False),
+                        )
                 except Exception as e:
                     status = "partial"
                     notes.append(f"{topic}回填失败：{type(e).__name__}: {str(e)[:80]}")
 
-            # 4) 快讯 AI 分析（独立模型配置 NEWS_AI_*；总开关关闭时只用关键词）
-            if not ai_enabled():
-                notes.append("快讯 AI 已关闭（仅关键词筛选）")
-            else:
-                try:
-                    n_done, ai_note = analyze_pending()
-                    if ai_note:
-                        notes.append(ai_note)
-                    if n_done:
-                        stats["analyzed"] = n_done
-                except Exception as e:
-                    notes.append(f"快讯 AI 分析失败：{type(e).__name__}: {str(e)[:100]}")
         msg = "；".join(notes)
         with db.conn() as c:
-            c.execute("UPDATE newsflash_runs SET finished_at=?, status=?, fetched=?, inserted=?, matched=?, msg=? "
-                      "WHERE id=?", (db.now_iso(), status, stats["fetched"], stats["inserted"],
-                                     stats["matched"], msg, run_id))
-        _log(f"#{run_id} {status} 拉取 {stats['fetched']} 新增 {stats['inserted']} 命中 {stats['matched']} | {msg}")
+            c.execute(
+                "UPDATE newsflash_runs SET finished_at=?, status=?, fetched=?, inserted=?, matched=?, msg=? "
+                "WHERE id=?",
+                (db.now_iso(), status, stats["fetched"], stats["inserted"], stats["matched"], msg, run_id),
+            )
+        _log(
+            f"#{run_id} {status} 拉取 {stats['fetched']} 新增 {stats['inserted']} 命中 {stats['matched']} | {msg}"
+        )
         return dict(id=run_id, status=status, msg=msg, **stats)
     except Exception as e:
         err = f"{type(e).__name__}: {str(e)[:300]}"
         if run_id:
             with db.conn() as c:
-                c.execute("UPDATE newsflash_runs SET finished_at=?, status='error', fetched=?, inserted=?, "
-                          "matched=?, msg=? WHERE id=?", (db.now_iso(), stats["fetched"], stats["inserted"],
-                                                         stats["matched"], err, run_id))
+                c.execute(
+                    "UPDATE newsflash_runs SET finished_at=?, status='error', fetched=?, inserted=?, "
+                    "matched=?, msg=? WHERE id=?",
+                    (db.now_iso(), stats["fetched"], stats["inserted"], stats["matched"], err, run_id),
+                )
         _log(f"#{run_id} error {err}")
         return dict(id=run_id, status="error", msg=err, **stats)
     finally:
@@ -480,8 +483,9 @@ def sync(force_backfill=False):
 
 if __name__ == "__main__":
     import sys
+
     if "--analyze-only" in sys.argv:
-        print(json.dumps(analyze_pending(), ensure_ascii=False, indent=2))
+        sys.exit("快讯仅做关键词分类，不支持模型分析")
     else:
         res = sync(force_backfill="--backfill" in sys.argv)
         print(json.dumps(res, ensure_ascii=False, indent=2) if res else "已有同步在运行")

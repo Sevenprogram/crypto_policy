@@ -1,36 +1,36 @@
-"""一次完整运行：采集所有来源 → 入库 → 预筛 → 抓详情 → 分析。命令行：python pipeline.py"""
+"""活动任务。只分析模式绝不抓取页面或同步快讯。"""
+
 import json
 import sys
-import threading
 import time
-import traceback
-from datetime import datetime, timedelta, timezone
+from datetime import datetime
 
 import config
 import db
-import newsflash
-from analyze import (AnalyzerAuthError, AnalyzerRateLimitError, RulesAnalyzer, date_from_detail,
-                     fetch_detail, get_analyzer, prefilter)
+import research
+from analyze import RU_UA_CHANNELS
 from collectors import REGISTRY
 from collectors.browser import Browser
 from collectors.common import Blocked
-
-LOCK = threading.Lock()
 
 
 def _log(msg):
     print(f"[{datetime.now():%H:%M:%S}] {msg}", flush=True)
 
 
-def collect(log):
+def collect(log, regional_only=False):
     br = None
     try:
         for name, ex, fn, needs_br in REGISTRY:
+            if regional_only and name.removeprefix("TG @") not in RU_UA_CHANNELS:
+                continue
             t0 = time.time()
             try:
                 if needs_br:
                     if not config.USE_BROWSER:
-                        log.append(dict(source=name, exchange=ex, status="跳过", n=0, new=0, msg="未启用浏览器"))
+                        log.append(
+                            dict(source=name, exchange=ex, status="跳过", n=0, new=0, msg="未启用浏览器")
+                        )
                         continue
                     if br is None:
                         br = Browser().__enter__()
@@ -40,135 +40,110 @@ def collect(log):
                         rows = fn()
                     except (Blocked, ValueError, KeyError):
                         raise
-                    except Exception:      # 网络偶发断连：等几秒重试一次
+                    except Exception:  # 网络偶发断连：等几秒重试一次
                         time.sleep(5)
                         rows = fn()
                 with db.conn() as c:
                     new = sum(1 for r in rows if db.upsert_item(c, r))
-                log.append(dict(source=name, exchange=ex, status="成功", n=len(rows), new=new,
-                                msg=f"{time.time() - t0:.1f}s"))
+                log.append(
+                    dict(
+                        source=name,
+                        exchange=ex,
+                        status="成功" if rows else "空返回",
+                        n=len(rows),
+                        new=new,
+                        msg=f"{time.time() - t0:.1f}s",
+                    )
+                )
                 _log(f"{name}: {len(rows)} 条，新 {new}")
             except Blocked as e:
                 log.append(dict(source=name, exchange=ex, status="被拒绝→人工", n=0, new=0, msg=str(e)[:200]))
             except Exception as e:
-                log.append(dict(source=name, exchange=ex, status="失败", n=0, new=0,
-                                msg=f"{type(e).__name__}: {str(e)[:200]}"))
-            time.sleep(1)   # 低频
+                log.append(
+                    dict(
+                        source=name,
+                        exchange=ex,
+                        status="失败",
+                        n=0,
+                        new=0,
+                        msg=f"{type(e).__name__}: {str(e)[:200]}",
+                    )
+                )
+            time.sleep(1)  # 低频
     finally:
         if br:
             br.__exit__(None, None, None)
 
 
-def analyze_pending(log, limit=None, item_ids=None):
-    limit = limit or config.AI_MAX_PER_RUN
-    terms = config.load_terms()
-    analyzer, note = get_analyzer()
-    if note:
-        log.append(dict(source="AI 分析", exchange="", status="提示", n=0, new=0, msg=note))
-    since = (datetime.now(timezone.utc) - timedelta(days=config.LOOKBACK_DAYS)).strftime("%Y-%m-%dT%H:%M:%SZ")
-    with db.conn() as c:
-        for r in c.execute("SELECT * FROM items WHERE prefilter IS NULL").fetchall():
-            c.execute("UPDATE items SET prefilter=? WHERE id=?", (prefilter(r), r["id"]))
-        if item_ids:
-            rows = c.execute(f"SELECT * FROM items WHERE id IN ({','.join('?' * len(item_ids))})",
-                             item_ids).fetchall()
-        else:
-            rows = c.execute("SELECT * FROM items WHERE analyzed=0 AND prefilter!='skip' AND published_at>=? "
-                             "ORDER BY date_is_first_seen ASC, prefilter='futures' DESC, prefilter='region' DESC, published_at DESC LIMIT ?",
-                             (since, limit)).fetchall()
-    done = fail = 0
-    br = None
-    try:
-        for r in rows:
+def analyze_pending(log, limit=None, item_ids=None, online=False, regional_only=False, recheck=False):
+    if recheck and online:
+        research.revisit(log)
+        if research.available():
             try:
-                if r["source"] == "browser" and br is None and config.USE_BROWSER:
-                    br = Browser().__enter__()
-                detail = r["detail"]
-                if not detail:
-                    try:
-                        detail = fetch_detail(r, br)
-                    except Blocked as e:
-                        detail = ""
-                        _log(f"详情被拒 {r['url']}: {e}")
-                    with db.conn() as c:
-                        c.execute("UPDATE items SET detail=? WHERE id=?", (detail, r["id"]))
-                        if r["date_is_first_seen"] and (pub := date_from_detail(detail)):
-                            c.execute("UPDATE items SET published_at=?, date_is_first_seen=0 WHERE id=?", (pub, r["id"]))
-                            if pub < since and not item_ids:
-                                c.execute("UPDATE items SET prefilter='old' WHERE id=?", (r["id"],))
-                                continue
-                try:
-                    d = analyzer.analyze(r, detail, terms)
-                except AnalyzerAuthError as e:
-                    log.append(dict(source="AI 分析", exchange="", status="失败", n=0, new=0,
-                                    msg=f"AI 凭证无效，改用规则模式：{str(e)[:120]}"))
-                    analyzer = RulesAnalyzer()
-                    d = analyzer.analyze(r, detail, terms)
-                except AnalyzerRateLimitError:
-                    log.append(dict(source="AI 分析", exchange="", status="提示", n=0, new=0,
-                                    msg="AI 限流，剩余条目下次再分析"))
-                    break
-                with db.conn() as c:
-                    db.save_campaign(c, r["id"], d, analyzer.name)
-                done += 1
-                _log(f"分析 {r['exchange']} | {r['title'][:50]}")
-            except Exception as e:
-                fail += 1
-                _log(f"分析失败 {r['id']}: {type(e).__name__} {e}")
-    finally:
-        if br:
-            br.__exit__(None, None, None)
-    log.append(dict(source="AI 分析", exchange="", status="成功" if not fail else "部分失败",
-                    n=len(rows), new=done, msg=f"分析器 {analyzer.name}，失败 {fail}"))
+                research.discover(log)
+            except (ValueError, TypeError, RuntimeError) as exc:
+                log.append(
+                    dict(exchange="", source="独立发现", n=0, new=0, status="未完成", msg=type(exc).__name__)
+                )
+    rows = research.candidates(item_ids, regional_only, recheck)[:limit]
+    done = 0
+    if not rows:
+        note = "没有新的待处理材料"
+    elif not research.available():
+        note = "OMP 未启用、分析接口配置不全或无调用额度，已保留材料"
+    else:
+        note = "仅使用存量原文" if not online else "俄乌优先，全球仅精选"
+        for n in range(0, len(rows), config.OMP_BATCH_SIZE):
+            try:
+                done += research.batch(rows[n : n + config.OMP_BATCH_SIZE], log, online)
+            except research.HeldRequest as e:
+                note = str(e)
+                continue
+            except RuntimeError as e:
+                note = str(e)[:150]
+                break
+            except (ValueError, KeyError, TypeError) as e:
+                note = f"结果校验失败：{type(e).__name__}，未写入该批"
+    log.append(
+        dict(
+            source="OMP",
+            exchange="",
+            n=len(rows),
+            new=done,
+            msg=note,
+            status="成功" if done == len(rows) else "未完成",
+        )
+    )
 
 
-def is_running():
-    """本进程在跑，或别的进程（cron / 命令行）30 分钟内开始的运行还没结束。"""
-    if LOCK.locked():
-        return True
-    since = (datetime.now(timezone.utc) - timedelta(minutes=30)).strftime("%Y-%m-%dT%H:%M:%SZ")
-    with db.conn() as c:
-        return bool(c.execute("SELECT 1 FROM runs WHERE status='running' AND started_at>=?", (since,)).fetchone())
-
-
-def run(skip_collect=False):
+def run(skip_collect=False, collect_only=False, online=None, **options):
     db.init()
-    if is_running() or not LOCK.acquire(blocking=False):
-        return None
+    with db.conn() as c:
+        rid = c.execute(
+            "INSERT INTO runs(started_at,status,log) VALUES(?,'running','[]')", (db.now_iso(),)
+        ).lastrowid
+    log, status = [], "error"
     try:
-        db.init()
-        with db.conn() as c:
-            run_id = c.execute("INSERT INTO runs(started_at,status,log) VALUES(?,?,?)",
-                               (db.now_iso(), "running", "[]")).lastrowid
-        log = []
-        status = "ok"
-        try:
-            if not skip_collect:
-                collect(log)
-            try:
-                res = newsflash.sync()
-                if res:
-                    st = {"ok": "成功", "partial": "部分失败"}.get(res["status"], "失败")
-                    log.append(dict(source="深潮快讯", exchange="", status=st, n=res["fetched"],
-                                    new=res["inserted"],
-                                    msg=f"命中俄乌波 {res['matched']} 条；{res['msg'][:160]}"))
-            except Exception as e:
-                log.append(dict(source="深潮快讯", exchange="", status="失败", n=0, new=0,
-                                msg=f"{type(e).__name__}: {str(e)[:160]}"))
-            analyze_pending(log)
-            if any(x["status"] in ("失败", "部分失败") for x in log):
-                status = "partial"
-        except Exception:
-            status = "error"
-            log.append(dict(source="运行", exchange="", status="失败", n=0, new=0, msg=traceback.format_exc()[-500:]))
-        with db.conn() as c:
-            c.execute("UPDATE runs SET finished_at=?, status=?, log=? WHERE id=?",
-                      (db.now_iso(), status, json.dumps(log, ensure_ascii=False), run_id))
-        return run_id
+        if not skip_collect:
+            collect(log, options.get("regional_only", False))
+        if not collect_only:
+            analyze_pending(log, online=not skip_collect if online is None else online, **options)
+        status = "partial" if any(x["status"] not in ("成功", "跳过") for x in log) else "ok"
+        return rid
     finally:
-        LOCK.release()
+        with db.conn() as c:
+            c.execute(
+                "UPDATE runs SET finished_at=?,status=?,log=? WHERE id=?",
+                (db.now_iso(), status, json.dumps(log, ensure_ascii=False), rid),
+            )
 
 
 if __name__ == "__main__":
-    rid = run(skip_collect="--analyze-only" in sys.argv)
-    print("run", rid)
+    print(
+        "run",
+        run(
+            skip_collect="--analyze-only" in sys.argv,
+            collect_only="--collect-only" in sys.argv,
+            regional_only="--regional" in sys.argv,
+        ),
+    )

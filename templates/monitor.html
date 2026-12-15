@@ -1,0 +1,40 @@
+{% extends 'base.html' %}
+{% set title = '活动总览' if home else ('全球合约精选' if tab=='global' else '俄乌活动核实') %}
+{% block title %}{{ title }}{% endblock %}
+{% block sub %}{{ wk }} 至 {{ wk + delta6 }} · 北京时间{% endblock %}
+{% block h1 %}{{ title }}{% endblock %}
+{% block actions %}
+<form method="get"><input type="hidden" name="tab" value="{{ tab }}"><select aria-label="统计周" name="week" data-autosubmit>{% for w in weeks %}<option value="{{ w }}" {{ 'selected' if w==wk }}>{{ w.strftime('%m/%d') }} 至 {{ (w+delta6).strftime('%m/%d') }}</option>{% endfor %}</select></form>
+<a class="btn" href="/export?week={{ wk }}">导出本周 Excel</a>
+{% if running %}<a class="btn" href="/runs"><span class="spin"></span>查看任务</a>{% else %}<form method="post" action="/run"><button name="regional" value="1" class="btn primary">采集俄乌活动</button></form>{% endif %}
+{% endblock %}
+{% macro table(data,kind) %}
+{% if data %}<div class="table-wrap"><table class="data" style="min-width:850px"><thead><tr><th>交易所</th><th style="width:32%">活动与机制</th><th>{{ '玩法与借鉴' if kind=='global' else '资格依据与进度' }}</th><th>活动期</th><th>奖池</th></tr></thead>
+<tbody>{% for x in data %}<tr>
+<td><span class="ex"><i>{{ x.exchange[0] }}</i>{{ x.exchange }}</span><div class="small muted">#{{ x.id }}</div></td>
+<td><a class="t-title" href="/item/{{ x.anchor }}?event={{ x.id }}">{{ x.name_cn }}</a><div class="t-desc">{{ x.mechanism or x.summary or x.title }}</div></td>
+<td>{% if kind=='global' %}{{ x.strategy or x.summary or '暂无点评' }}{% else %}<span class="tag {{ 'ok' if x.state=='confirmed' else 'warn' }}">{{ x.scope if x.state=='confirmed' else labels[x.state] }}</span> <span class="small muted">{{ x.reason }}</span><div class="t-desc">{{ x.explanation or x.region_quote or '' }}</div>{% endif %}</td>
+<td class="small">{{ x.start_at or '待定' }}<br>{{ x.end_at or '待定' }}<br><span class="muted">{{ x.phase }}</span></td><td>{{ x.pool or '未注明' }}</td></tr>{% endfor %}</tbody></table></div>
+{% else %}<div class="empty"><b>{{ '本周未确认到俄乌限定活动' if kind=='confirmed' and not f.get('range') and not f.get('q') else '暂无符合条件的记录' }}</b>{% if kind=='confirmed' %}<a class="src-link" href="/activities?tab=pending&range=all">查看待核实线索</a>{% endif %}</div>{% endif %}
+{% endmacro %}
+{% block body %}
+{% if home %}
+<section class="stats monitor-stats">{% for k,title,note in [('confirmed','新确认限定活动','按首次确认时间'),('pending','新增待核实','资格缺失或冲突'),('task','限定子任务','不计入整场活动'),('changes','核实变更','含已撤销的限定结论')] %}
+<a class="stat" href="/activities?tab={{ k }}&week={{ wk }}"><div class="stat-label">{{ title }}<span class="stat-arrow">↗</span></div><div class="stat-line"><span class="stat-value {{ 'warn' if k=='pending' }}">{{ groups[k]|length }}</span></div><div class="stat-note">{{ note }}</div></a>{% endfor %}</section>
+{% for key,caption in [('confirmed','俄乌限定活动'),('pending','待核实线索'),('global','全球合约精选')] %}
+<section class="panel"><div class="panel-head"><h2>{{ caption }}</h2><a class="src-link" href="/activities?tab={{ key }}&week={{ wk }}">查看列表 →</a></div>{{ table(groups[key][:4],key) }}</section>
+{% endfor %}
+<section class="panel"><div class="panel-head"><h2>俄乌波快讯</h2><a class="src-link" href="/newsflash">最新快讯 →</a></div>
+{% for n in news %}<div class="panel-body"><span class="small muted">{{ n.created_at|dt8 }} · {{ n.tags }}</span>　<a class="t-title" href="{{ n.tf_url }}" target="_blank" rel="noopener">{{ n.title }}</a></div>{% else %}<div class="empty">暂无快讯</div>{% endfor %}</section>
+{% else %}
+<section class="panel">
+{% if tab!='global' %}<div class="toolbar"><div class="tabs" style="flex-wrap:wrap">{% for k in ['confirmed','pending','task','other','changes','all','excluded'] %}<a class="{{ 'on' if k==tab }}" href="?tab={{ k }}&week={{ wk }}">{{ {'changes':'变更','all':'全部活动'}.get(k,labels.get(k)) }}</a>{% endfor %}</div></div>{% endif %}
+<form method="get" class="toolbar plain"><input type="hidden" name="week" value="{{ wk }}"><input type="hidden" name="tab" value="{{ tab }}">
+<select name="exchange" aria-label="交易所" data-autosubmit><option value="">全部交易所</option>{% for x in exchanges %}<option {{ 'selected' if x==f.get('exchange') }}>{{ x }}</option>{% endfor %}</select>
+{% if tab!='global' %}<select name="region" aria-label="地区" data-autosubmit><option value="">所有地区</option>{% for k in ['ru_only','ua_only','ru_ua'] %}<option value="{{ k }}" {{ 'selected' if f.get('region')==k }}>{{ SCOPE_CN[k] }}</option>{% endfor %}</select>{% endif %}
+{% if tab not in ['changes','excluded','all'] %}<select name="range" aria-label="时间" data-autosubmit>{% for val,txt in [('','按统计周'),('all','所有时间'),('ongoing','明确进行中'),('7','近 7 天开始'),('30','近 30 天开始'),('90','近 90 天开始'),('custom','自定义开始日期')] %}<option value="{{ val }}" {{ 'selected' if f.get('range')==val }}>{{ txt }}</option>{% endfor %}</select>{% endif %}
+{% if f.get('range')=='custom' %}<input type="date" name="date_from" value="{{ f.get('date_from','') }}"><input type="date" name="date_to" value="{{ f.get('date_to','') }}">{% endif %}
+<input type="text" name="q" value="{{ f.get('q','') }}" placeholder="活动、产品或机制"><button class="btn">搜索</button><span class="count">{{ rows|length }} {{ '个样本' if tab=='global' else '条' }}</span></form>
+{{ table(rows,tab) }}</section>
+{% endif %}
+{% endblock %}
