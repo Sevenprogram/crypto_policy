@@ -1,0 +1,38 @@
+{% extends "base.html" %}
+{% block title %}竞品周报{% endblock %}
+{% block sub %}俄乌市场 · AI 联网搜索 → 逐条打开原文核实 → 只用核实过的事实写周报（不含波兰）{% endblock %}
+{% block h1 %}竞品周报{% endblock %}
+{% block actions %}
+  {% if running %}<span class="btn" disabled><span class="spin"></span>正在生成</span>
+  {% else %}
+  <form method="post" action="/reports/run" style="margin:0;display:flex;gap:8px;align-items:center">
+    <select name="week" aria-label="统计周">{% for w in weeks %}<option value="{{ w }}" {% if w==default_week %}selected{% endif %}>{{ w.strftime('%m/%d') }} – {{ (w + delta6).strftime('%m/%d') }}{% if loop.index==1 %} 这周{% elif loop.index==2 %} 上周{% endif %}</option>{% endfor %}</select>
+    <button class="btn primary" {% if not ai_ok %}disabled title="先在 .env 配置 OPENAI_API_KEY"{% endif %}>生成周报</button>
+  </form>
+  {% endif %}
+{% endblock %}
+{% block body %}
+{% if not ai_ok %}<div class="flash warn">还没有配置 AI 接口（.env 的 OPENAI_API_KEY），周报需要模型联网搜索。</div>{% endif %}
+<div class="panel">
+  <div class="panel-head"><h2>怎么生成的</h2><span class="small muted">模型 {{ model }} · 一期约 10–20 分钟</span></div>
+  <div class="panel-body small" style="line-height:1.8">
+    <b>1 搜索</b>：按 5 个主题联网搜索这一周的事件（俄罗斯监管、乌克兰监管、制裁与跨境、竞品在俄乌的动作、竞品合约动作），站内快讯和已采集的合约活动作为线索；每条事实必须带来源链接。<br>
+    <b>2 核实</b>：程序自己打开每个来源读正文，让模型对照原文判断有没有这句话、摘出原句，按原文修正数字；原文读不到（人机验证不绕过）就换个查询再搜一次佐证。官方来源支持或两个不同网站都支持 = 已核实；只有一个来源 = 单一来源；其余不写进周报。<br>
+    <b>3 写作</b>：只用已核实和单一来源的事实写精简周报，来源链接和核实情况由程序附在文末，不让模型自己写链接。
+  </div>
+</div>
+<div class="panel">
+  <div class="table-wrap"><table class="data" style="min-width:720px">
+    <thead><tr><th style="width:56px">#</th><th style="width:130px">统计周</th><th style="width:96px">状态</th><th style="width:200px">事实（已核实 / 单一来源 / 候选）</th><th style="width:132px">开始（北京）</th><th>进度</th></tr></thead>
+    <tbody>{% for x in rows %}<tr>
+      <td class="mono"><a href="/reports/{{ x['id'] }}">{{ x['id'] }}</a></td>
+      <td><a href="/reports/{{ x['id'] }}">{{ x['week'][5:]|replace('-','/') }} 起</a></td>
+      <td><span class="tag {{ 'ok' if x['status']=='ok' else ('bad' if x['status']=='error' else 'warn') }}">{{ {'ok':'完成','error':'失败','running':'生成中'}.get(x['status'], x['status']) }}</span></td>
+      <td class="mono">{{ x['v'] }} / {{ x['s'] }} / {{ x['n'] }}</td>
+      <td class="time">{{ x['started_at']|dt8 }}</td>
+      <td class="small muted">{{ x['step'] or '—' }}</td></tr>
+    {% else %}<tr><td colspan="6"><div class="empty"><b>还没有周报</b>选好统计周，点右上角“生成周报”。</div></td></tr>{% endfor %}</tbody>
+  </table></div>
+</div>
+{% endblock %}
+{% block script %}{% if running %}<script>setTimeout(function () { location.reload(); }, 5000);</script>{% endif %}{% endblock %}

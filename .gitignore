@@ -1,0 +1,8 @@
+.venv/
+.env
+data/*.sqlite*
+data/exports/
+data/*.log
+__pycache__/
+.DS_Store
+.workbuddy-ai/

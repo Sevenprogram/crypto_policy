@@ -1,0 +1,23 @@
+  <div class="table-wrap">
+  <table class="data" style="min-width:1180px">
+    <thead><tr><th scope="col" style="width:11%">交易所</th><th scope="col" style="width:26%">活动</th><th scope="col" style="width:13%">产品线 / 任务</th><th scope="col" style="width:12%">时间（UTC）</th><th scope="col" style="width:10%">奖池</th><th scope="col" style="width:10%">地区</th><th scope="col" style="width:5%">俄</th><th scope="col" style="width:5%">乌</th><th scope="col" style="width:5%">核实</th><th scope="col" style="width:4%">来源</th></tr></thead>
+    <tbody>
+    {% for r in rows %}
+    {% set cyc = cycle_days(r['start_at'], r['end_at']) %}
+    <tr>
+      <td><span class="ex"><i>{{ r['exchange'][:1] }}</i>{{ r['exchange'] }}</span></td>
+      <td><a class="t-title" href="/item/{{ r['item_id'] }}">{{ r['name_cn'] or r['title'] }}</a>
+        {% if r['summary'] and r['analyzer']!='rules' %}<div class="t-desc">{{ r['summary'] }}</div>{% elif r['name_cn'] and r['name_cn'] != r['title'] %}<div class="t-desc">{{ r['title'] }}</div>{% endif %}
+        {% if r['audience'] or r['threshold'] %}<div class="t-desc">{{ r['audience'] }}{% if r['audience'] and r['threshold'] %} · {% endif %}{{ r['threshold'] }}</div>{% endif %}</td>
+      <td class="small">{% if r['product_line'] or r['task_type'] %}<div>{{ r['product_line'] or '—' }}</div><div class="muted">{{ r['task_type'] }}</div>{% else %}<span class="muted">—</span>{% endif %}</td>
+      <td class="time">{% if r['start_at'] %}{{ r['start_at']|dt }}<br><span>至 {{ (r['end_at']|dt) or '未公布' }}</span>{% if cyc %}<br><span>{{ cyc }}</span>{% endif %}{% else %}<span>发布 {{ r['published_at']|dt }}</span>{% endif %}</td>
+      <td class="mono" style="font-size:12.5px">{{ r['pool'] or '—' }}</td>
+      <td>{% if r['region_scope'] in RESTRICTED %}<span class="tag line">{{ SCOPE_CN[r['region_scope']] }}</span>{% elif r['region_scope']=='unclear' %}<span class="tag warn">待核实</span>{% else %}<span class="small muted">{{ '全球' if r['region_scope']=='global' else SCOPE_CN.get(r['region_scope'],'—') }}</span>{% endif %}</td>
+      <td><span class="elig {{ r['ru_ok'] }}">{{ {'yes':'可','no':'不可','unclear':'待定'}.get(r['ru_ok'],'—') }}</span></td>
+      <td><span class="elig {{ r['ua_ok'] }}">{{ {'yes':'可','no':'不可','unclear':'待定'}.get(r['ua_ok'],'—') }}</span></td>
+      <td><span class="status s-{{ r['status'] }}">{{ r['status'] }}</span></td>
+      <td><a class="src-link" href="{{ r['url'] }}" target="_blank" rel="noopener">{% if r['source']=='telegram' %}TG{% else %}官网{% endif %}<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="M7 17 17 7M8 7h9v9"/></svg></a></td>
+    </tr>
+    {% endfor %}
+    </tbody>
+  </table></div>

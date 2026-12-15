@@ -1,0 +1,115 @@
+{% extends "base.html" %}
+{% block title %}{{ page_title }}{% endblock %}
+{% block h1 %}{{ page_h1 }}{% endblock %}
+{% block actions %}
+  {% if running %}<span class="btn" disabled><span class="spin"></span>采集中</span>
+  {% else %}
+  <form method="post" action="/run" style="margin:0"><input type="hidden" name="analyze_only" value="1"><button class="btn" title="不重新采集，只分析还没分析的条目">只分析</button></form>
+  <form method="post" action="/run" style="margin:0"><button class="btn">立即采集</button></form>
+  {% endif %}
+  <a class="btn primary" href="/export?week={{ wk }}"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12m0 0 4-4m-4 4-4-4M4 21h16"/></svg>{{ '导出本周' if week_mode == 'this' else '导出周报' }}<span class="muted"> · {{ wk.strftime('%m/%d') }}–{{ wk_end.strftime('%m/%d') }}</span></a>
+{% endblock %}
+{% block body %}
+{% set pct = (stats.ru_yes * 100 // stats.futures) if stats.futures else 0 %}
+{% set vpct = (stats.verified * 100 // (stats.verified + stats.pending)) if (stats.verified + stats.pending) else 0 %}
+{% set diff = stats.futures - stats.prev %}
+
+<nav class="week-tabs" aria-label="切换统计周">
+  {% for t in week_tabs %}
+  <a class="week-tab{{ ' on' if t.on }}" href="{{ t.url }}"{% if t.on %} aria-current="page"{% endif %}>
+    <span class="wt-label">{{ t.label }}</span>
+    <span class="wt-range">{{ t.wk.strftime('%m/%d') }} – {{ t.wk_end.strftime('%m/%d') }}</span>
+    {% if t.live %}<span class="wt-badge">进行中</span>{% endif %}
+    <b class="wt-n" title="{{ t.label }}合约活动数">{{ t.n }}</b>
+  </a>
+  {% endfor %}
+  <form class="week-more" method="get" action="/activities">
+    <input type="hidden" name="only" value="{{ f.only }}">
+    {% if f.exchange %}<input type="hidden" name="exchange" value="{{ f.exchange }}">{% endif %}
+    {% if f.ru %}<input type="hidden" name="ru" value="{{ f.ru }}">{% endif %}
+    {% if f.ua %}<input type="hidden" name="ua" value="{{ f.ua }}">{% endif %}
+    {% if f.both %}<input type="hidden" name="both" value="1">{% endif %}
+    {% if f.status %}<input type="hidden" name="status" value="{{ f.status }}">{% endif %}
+    {% if f.q %}<input type="hidden" name="q" value="{{ f.q }}">{% endif %}
+    <select name="week" aria-label="选择更早的统计周" data-autosubmit>
+      <option value="" disabled {% if week_mode != 'older' %}selected{% endif %}>更早的周…</option>
+      {% for w in older_weeks %}<option value="{{ w }}" {% if w == wk %}selected{% endif %}>{{ w.strftime('%m/%d') }} – {{ (w + delta6).strftime('%m/%d') }}</option>{% endfor %}
+    </select>
+  </form>
+</nav>
+{% if range_mode %}
+<p class="week-note"><i class="dot manual"></i>当前按时间范围筛选：{{ range_label }} · 点上方周标签可回到按统计周查看 <a href="{{ mkurl(range='', date_from='', date_to='') }}">清除时间筛选</a></p>
+{% elif week_mode == 'this' %}
+<p class="week-note"><i class="dot manual"></i>这周尚未结束：今天 {{ today_md }} 周{{ weekday_cn }}，是本周第 {{ day_index }}/7 天，以下为截至目前的统计，数据每天自动更新。</p>
+{% elif week_mode == 'last' %}
+<p class="week-note"><i class="dot ok"></i>上周已结束（{{ wk.strftime('%m/%d') }} – {{ wk_end.strftime('%m/%d') }}），以下为整周统计，可直接导出周报。</p>
+{% else %}
+<p class="week-note"><i class="dot none"></i>历史周（{{ wk.strftime('%m/%d') }} – {{ wk_end.strftime('%m/%d') }}），以下为当时采集与核实的结果。</p>
+{% endif %}
+
+{% if not ai_ready %}
+<div class="flash warn"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M12 9v4m0 4h.01M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z"/></svg><span>当前是规则模式（还没配置 AI key）：中文名、起止时间、奖池、俄乌限定需要人工补。在 .env 填入 AI key 后点“只分析”。</span></div>
+{% endif %}
+
+<section class="stats" aria-label="统计概览">
+  <div class="stat">
+    <div class="stat-label">合约活动</div>
+    <div class="stat-line"><span class="stat-value">{{ stats.futures }}</span>
+      {% if week_mode == 'this' and stats.prev %}<span class="delta">上周全周 {{ stats.prev }} 个</span>
+      {% elif stats.prev %}<span class="delta {{ 'up' if diff > 0 else ('down' if diff < 0 else '') }}">{{ '+' if diff > 0 }}{{ diff }} 较前一周</span>{% endif %}
+    </div>
+    <div class="stat-note">{{ scope_word }}全部活动 {{ stats.total }} 个{% if not stats.prev and not range_mode %} · 前一周暂无数据{% endif %}</div>
+  </div>
+  <div class="stat">
+    <div class="stat-label">进行中</div>
+    <div class="stat-line"><span class="stat-value">{{ stats.ongoing }}</span><span class="stat-unit">/ {{ stats.futures }}</span></div>
+    <div class="meter ok"><i style="width: {{ (stats.ongoing * 100 // stats.futures) if stats.futures else 0 }}%"></i></div>
+    <div class="stat-note">已开始且未结束（无结束时间按开始 30 天内算）</div>
+  </div>
+  <div class="stat">
+    <div class="stat-label">待人工核实</div>
+    <div class="stat-line"><span class="stat-value{{ ' warn' if stats.pending }}">{{ stats.pending }}</span><span class="stat-unit">已核实 {{ stats.verified }}</span></div>
+    <div class="meter"><i style="width: {{ vpct }}%"></i></div>
+    <div class="stat-note">核实进度 {{ vpct }}% · 点活动进入核实</div>
+  </div>
+  <div class="stat">
+    <div class="stat-label">俄乌限定活动</div>
+    <div class="stat-line"><span class="stat-value">{{ stats.ruua }}</span><span class="stat-unit">只对俄 / 乌 / 独联体</span></div>
+    <div class="stat-chips">{% for e, n in stats.ruua_by_ex[:4] %}<span class="tag">{{ e }} {{ n }}</span>{% else %}<span class="stat-note" style="margin-top:0">{{ week_word }}暂无</span>{% endfor %}</div>
+    <a class="stat-link" href="{{ mkurl(only='ruua') }}">查看俄乌资格与限定活动 →</a>
+  </div>
+</section>
+
+<section class="panel">
+  <form class="toolbar" method="get" id="ff" action="/activities">
+    <input type="hidden" name="week" value="{{ wk }}"><input type="hidden" name="only" value="{{ f.only }}">
+    <div class="tabs" role="tablist">
+      <a href="{{ mkurl(only='futures') }}" class="{{ 'on' if f.only=='futures' }}">合约活动<b>{{ stats.futures }}</b></a>
+      <a href="{{ mkurl(only='all') }}" class="{{ 'on' if f.only=='all' }}">全部活动<b>{{ stats.total }}</b></a>
+    </div>
+    <a class="btn sm ruua-link" href="{{ mkurl(only='ruua') }}">俄乌限定 <b>{{ stats.ruua }}</b> →</a>
+    <select name="exchange" aria-label="交易所" data-autosubmit><option value="">交易所：全部</option>{% for e in exchanges %}<option value="{{ e }}" {% if f.exchange==e %}selected{% endif %}>{{ e }}</option>{% endfor %}</select>
+    <select name="range" aria-label="时间范围" data-autosubmit><option value="" {% if not f.range %}selected{% endif %}>时间：按统计周</option><option value="7" {% if f.range=='7' %}selected{% endif %}>近 7 天开始</option><option value="30" {% if f.range=='30' %}selected{% endif %}>近 30 天开始</option><option value="90" {% if f.range=='90' %}selected{% endif %}>近 90 天开始</option><option value="ongoing" {% if f.range=='ongoing' %}selected{% endif %}>进行中</option><option value="custom" {% if f.range=='custom' %}selected{% endif %}>自定义日期…</option></select>
+    {% if f.range == 'custom' %}<span class="date-range"><input type="date" name="date_from" value="{{ date_from_val }}" aria-label="开始日期" title="开始日期"><span class="muted">至</span><input type="date" name="date_to" value="{{ date_to_val }}" aria-label="结束日期" title="结束日期"><button class="btn sm">应用</button></span>{% endif %}
+    <select name="ru" aria-label="俄罗斯资格" data-autosubmit><option value="">俄罗斯：全部</option><option value="yes" {% if f.ru=='yes' %}selected{% endif %}>俄罗斯可参与</option><option value="no" {% if f.ru=='no' %}selected{% endif %}>俄罗斯不可参与</option><option value="unclear" {% if f.ru=='unclear' %}selected{% endif %}>俄罗斯待核实</option></select>
+    <select name="ua" aria-label="乌克兰资格" data-autosubmit><option value="">乌克兰：全部</option><option value="yes" {% if f.ua=='yes' %}selected{% endif %}>乌克兰可参与</option><option value="no" {% if f.ua=='no' %}selected{% endif %}>乌克兰不可参与</option><option value="unclear" {% if f.ua=='unclear' %}selected{% endif %}>乌克兰待核实</option></select>
+    <label class="chk nowrap" title="俄罗斯和乌克兰用户都可参与"><input type="checkbox" name="both" value="1" data-autosubmit {% if f.both %}checked{% endif %}> 俄乌都可参与</label>
+    <select name="status" aria-label="核实状态" data-autosubmit><option value="">状态：全部</option>{% for s in ['待核实','已核实','排除'] %}<option {% if f.status==s %}selected{% endif %}>{{ s }}</option>{% endfor %}</select>
+    {% if f.exchange %}<a class="btn sm" href="{{ mkurl(exchange='') }}" title="清除交易所筛选">{{ f.exchange }} ✕</a>{% endif %}
+    <label class="search"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg><input type="text" name="q" value="{{ f.q }}" aria-label="搜索活动" placeholder="搜索活动名称、币种"></label>
+  </form>
+  {% if rows %}
+  {% include "_campaign_table.html" %}
+  <div class="panel-foot"><span>共 {{ rows|length }} 条 · 已合并官网与 Telegram 的重复条目</span>{% if not range_mode %}<a href="/export?week={{ wk }}">导出这一周 →</a>{% else %}<span class="muted">时间范围模式不支持周报导出，请切回按统计周</span>{% endif %}</div>
+  {% else %}
+  <div class="empty"><b>{{ week_word }}没有符合条件的活动</b>换一周、放宽筛选，或点右上角“立即采集”。</div>
+  {% endif %}
+</section>
+
+<section class="panel">
+  <div class="panel-head"><h2>需要人工补查的来源</h2><span class="small muted">程序拿不到（人机验证 / 按地区屏蔽），按规定不绕过</span></div>
+  <div class="manual-list">
+    {% for ex, url, why in manual %}<a class="manual-row" href="{{ url }}" target="_blank" rel="noopener"><span class="ex"><i>{{ ex[:1] }}</i>{{ ex }}</span><span class="manual-why">{{ why }}</span><span class="manual-go">打开 ↗</span></a>{% endfor %}
+  </div>
+</section>
+{% endblock %}

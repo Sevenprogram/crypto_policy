@@ -1,0 +1,150 @@
+{% extends "base.html" %}
+{% block title %}数据总览{% endblock %}
+{% block h1 %}数据总览{% endblock %}
+{% block actions %}
+  {% if running %}<span class="btn" disabled><span class="spin"></span>采集中</span>
+  {% else %}
+  <form method="post" action="/run" style="margin:0"><input type="hidden" name="analyze_only" value="1"><button class="btn" title="不重新采集，只分析还没分析的条目">只分析</button></form>
+  <form method="post" action="/run" style="margin:0"><button class="btn">立即采集</button></form>
+  {% endif %}
+{% endblock %}
+{% block body %}
+<nav class="week-tabs" aria-label="切换统计周">
+  {% for t in week_tabs %}
+  <a class="week-tab{{ ' on' if t.on }}" href="{{ t.url }}"{% if t.on %} aria-current="page"{% endif %}>
+    <span class="wt-label">{{ t.label }}</span>
+    <span class="wt-range">{{ t.wk.strftime('%m/%d') }} – {{ t.wk_end.strftime('%m/%d') }}</span>
+    {% if t.live %}<span class="wt-badge">进行中</span>{% endif %}
+    <b class="wt-n" title="{{ t.label }}合约活动数">{{ t.n }}</b>
+  </a>
+  {% endfor %}
+</nav>
+{% if week_mode == 'this' %}
+<p class="week-note"><i class="dot manual"></i>这周尚未结束：今天 {{ today_md }} 周{{ weekday_cn }}，是本周第 {{ day_index }}/7 天，以下为截至目前的统计，数据每天自动更新。</p>
+{% else %}
+<p class="week-note"><i class="dot ok"></i>上周已结束（{{ wk.strftime('%m/%d') }} – {{ wk_end.strftime('%m/%d') }}），以下为整周统计；切换“这周”查看本周截至目前的数据。</p>
+{% endif %}
+
+<section class="ov-sec">
+  <div class="ov-head">
+    <div><h2>活动监控</h2><span class="small muted">13 家交易所公告与 Telegram 频道 · {{ week_word }} {{ wk.strftime('%m/%d') }} – {{ wk_end.strftime('%m/%d') }}</span></div>
+    <div class="ov-links">
+      <a class="btn sm" href="/activities?week={{ wk_iso }}">活动列表 →</a>
+      <a class="btn sm" href="/activities?week={{ wk_iso }}&amp;only=ruua">俄乌限定 →</a>
+    </div>
+  </div>
+  <div class="stats cols-2">
+    <a class="stat big" href="/activities?week={{ wk_iso }}">
+      <span class="stat-arrow">查看活动列表 →</span>
+      <div class="stat-label">获取活动</div>
+      <div class="stat-line"><span class="stat-value">{{ act.total }}</span><span class="stat-unit">个</span></div>
+      <div class="stat-note">其中合约活动 {{ act.futures }} 个 · 累计 {{ act.cum.total }} 个（合约 {{ act.cum.futures }}）· 累计采集条目 {{ act.raw }} 条</div>
+    </a>
+    <a class="stat big" href="/activities?week={{ wk_iso }}&amp;only=ruua">
+      <span class="stat-arrow">查看俄乌限定 →</span>
+      <div class="stat-label">俄乌限定活动</div>
+      <div class="stat-line"><span class="stat-value">{{ act.ruua }}</span><span class="stat-unit">个</span></div>
+      <div class="stat-note">只对俄 / 乌 / 独联体开放{% if act.unclear %} · 另有 {{ act.unclear }} 个地区待核实{% endif %} · 累计 {{ act.cum.ruua }} 个</div>
+      {% if act.by_scope %}<div class="stat-chips">{% for k, n in act.by_scope %}<span class="tag">{{ '地区待核实' if k == 'unclear' else SCOPE_CN[k] }} {{ n }}</span>{% endfor %}</div>{% endif %}
+    </a>
+  </div>
+  <div class="stats cols-3">
+    <a class="stat" href="/activities?week={{ wk_iso }}&amp;only=futures&amp;ru=yes">
+      <span class="stat-arrow">筛选 →</span>
+      <div class="stat-label">俄罗斯：可参与</div>
+      <div class="stat-line"><span class="stat-value">{{ act.ru_yes }}</span><span class="stat-unit">个</span></div>
+      <div class="stat-note">不可参与 {{ act.ru_no }} · 待核实 {{ act.ru_unclear }} · 累计 {{ act.cum.ru_yes }} 个</div>
+    </a>
+    <a class="stat" href="/activities?week={{ wk_iso }}&amp;only=futures&amp;ua=yes">
+      <span class="stat-arrow">筛选 →</span>
+      <div class="stat-label">乌克兰：可参与</div>
+      <div class="stat-line"><span class="stat-value">{{ act.ua_yes }}</span><span class="stat-unit">个</span></div>
+      <div class="stat-note">不可参与 {{ act.ua_no }} · 待核实 {{ act.ua_unclear }} · 俄乌都可参与 {{ act.both_yes }} 个 · 累计 {{ act.cum.ua_yes }} 个</div>
+    </a>
+    <div class="stat off">
+      <div class="stat-label">波兰相关</div>
+      <div class="stat-line"><span class="stat-value">—</span></div>
+      <div class="stat-note">活动未按波兰口径统计，波兰主题见快讯监控</div>
+    </div>
+  </div>
+  <div class="panel">
+    <div class="panel-head">
+      <h2>每日合约活动数</h2>
+      <div class="tabs ov-tabs" role="tablist">
+        {% for t in chart.tabs %}
+        <a href="/?week={{ t.wk }}" class="{{ 'on' if t.on }}"{% if t.on %} aria-current="page"{% endif %}>{{ t.label }}<b>{{ t.n }}</b></a>
+        {% endfor %}
+      </div>
+    </div>
+    <div class="panel-body">
+      <div class="daychart ov-chart">
+        {% for c in chart.cols %}
+        <div class="daycol{{ ' today' if c.today }}{{ ' zero' if not c.n }}">
+          <span class="dayval">{{ c.n }}</span>
+          <div class="daybar-wrap"><i class="daybar" style="height:{{ (c.n * 100 // chart.max) if c.n else 0 }}%"></i></div>
+          <span class="daylbl">{{ c.label }}</span>
+          <span class="daydate">{{ c.date }}</span>
+        </div>
+        {% endfor %}
+      </div>
+      <div class="barlist-note">{{ chart.wk.strftime('%m/%d') }} – {{ chart.wk_end.strftime('%m/%d') }} · 合计 {{ chart.total }} 个 · 按活动开始日期，没有则按发布日期{% if chart.is_this %} · 这周尚未结束（今天 {{ today_md }} 周{{ weekday_cn }}），未来日期显示为 0{% endif %}</div>
+    </div>
+  </div>
+</section>
+
+<section class="ov-sec">
+  <div class="ov-head">
+    <div><h2>快讯监控</h2><span class="small muted">深潮 TechFlow 7×24h 快讯 · {{ week_word }}（按北京时间）{% if nf.last %} · 最近同步 {{ nf.last['started_at']|dt8 }}{% endif %}</span></div>
+    <div class="ov-links"><a class="btn sm" href="/newsflash">快讯监控 →</a></div>
+  </div>
+  <div class="stats cols-2">
+    <a class="stat big" href="/newsflash?scope=all">
+      <span class="stat-arrow">查看全部快讯 →</span>
+      <div class="stat-label">获取快讯</div>
+      <div class="stat-line"><span class="stat-value">{{ nf.week_total }}</span><span class="stat-unit">条</span></div>
+      <div class="stat-note">{{ week_word }}入库的深潮 7×24h 快讯 · 累计 {{ nf.total }} 条</div>
+    </a>
+    <a class="stat big" href="/newsflash">
+      <span class="stat-arrow">查看相关快讯 →</span>
+      <div class="stat-label">相关快讯（俄 / 乌 / 波）</div>
+      <div class="stat-line"><span class="stat-value">{{ nf.week_matched }}</span><span class="stat-unit">条</span></div>
+      <div class="stat-note">占{{ week_word }}快讯 {{ nf.week_pct }}% · 累计 {{ nf.matched }} 条（占全部 {{ nf.pct }}%）</div>
+    </a>
+  </div>
+  <div class="stats cols-3">
+    {% for t in nf.topics %}
+    <a class="stat" href="/newsflash?scope=matched&topic={{ t.name|urlencode }}">
+      <div class="stat-label">{{ t.name }}相关</div>
+      <div class="stat-line"><span class="stat-value">{{ t.week }}</span><span class="stat-unit">条</span></div>
+      <div class="stat-note">{{ week_word }} · 累计 {{ t.count }} 条</div>
+    </a>
+    {% endfor %}
+  </div>
+  <div class="panel">
+    <div class="panel-head">
+      <h2>每日快讯数</h2>
+      <div class="tabs ov-tabs" role="tablist">
+        {% for t in nf_chart.tabs %}
+        <a href="/?week={{ t.wk }}" class="{{ 'on' if t.on }}" title="当周全部 {{ t.n }} 条 · 相关 {{ t.m }} 条"{% if t.on %} aria-current="page"{% endif %}>{{ t.label }}<b>{{ t.n }}</b></a>
+        {% endfor %}
+      </div>
+    </div>
+    <div class="panel-body">
+      <div class="daychart ov-chart nf-chart">
+        {% for c in nf_chart.cols %}
+        <div class="daycol{{ ' today' if c.today }}{{ ' zero' if not c.n }}" title="{{ c.date }}：全部 {{ c.n }} 条 · 相关 {{ c.m }} 条">
+          <span class="dayval">{{ c.n }}</span>
+          <div class="daybar-wrap"><i class="daybar" style="height:{{ (c.n * 100 // nf_chart.max) if c.n else 0 }}%">{% if c.n %}<b class="daybar-in" style="height:{{ c.m * 100 // c.n }}%"></b>{% endif %}</i></div>
+          <span class="daylbl">{{ c.label }}</span>
+          <span class="daydate">{{ c.date }}</span>
+        </div>
+        {% endfor %}
+      </div>
+      <div class="nf-legend"><span><i class="sw total"></i>全部快讯</span><span><i class="sw matched"></i>其中相关（俄 / 乌 / 波）</span><span class="muted">柱顶数字为当日全部快讯条数 · 按北京时间日期统计</span></div>
+      <div class="barlist-note">{{ nf_chart.wk.strftime('%m/%d') }} – {{ nf_chart.wk_end.strftime('%m/%d') }} · 合计 {{ nf_chart.total }} 条，其中相关 {{ nf_chart.matched }} 条{% if nf_chart.is_this %} · 这周尚未结束（今天 {{ today_md }} 周{{ weekday_cn }}），未来日期显示为 0{% endif %}</div>
+    </div>
+  </div>
+</section>
+
+<p class="small muted" style="margin:0">口径：以上数量均按所选统计周计算——活动按开始日期（没有则按发布日期）归入所在周，不含已排除；快讯按北京时间日期归入所在周。累计值见各卡片备注。快讯一条可同时命中多个主题（如“俄乌”同时计入俄罗斯与乌克兰），分项之和可能大于相关总数。</p>
+{% endblock %}

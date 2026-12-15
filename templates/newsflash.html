@@ -1,0 +1,124 @@
+{% extends "base.html" %}
+{% block title %}快讯监控{% endblock %}
+{% block sub %}
+  {% set every = ('每 ' ~ interval ~ ' 分钟增量一次') if interval > 0 else '自动同步已关闭（cron 手动）' %}
+  {% if running %}<span class="live warn"></span>正在同步快讯…
+  {% elif last_ok %}<span class="live {{ 'bad' if last_ok['status']=='error' else ('warn' if last_ok['status']=='partial' else '') }}"></span>
+    最近同步 {{ last_ok['started_at']|dt8 }}（北京时间）· {{ every }}{% if next_at %} · 下次约 {{ next_at|dt8 }}{% endif %} · 上次新增 {{ last_ok['inserted'] }} 条 / 命中 {{ last_ok['matched'] }} 条
+  {% else %}<span class="live warn"></span>还没有同步过快讯{% endif %}
+{% endblock %}
+{% block h1 %}深潮快讯 · 俄乌波筛选{% endblock %}
+{% block actions %}
+  <form method="post" action="/newsflash/ai-toggle" style="margin:0">
+    <input type="hidden" name="enabled" value="{{ '0' if news_ai_enabled else '1' }}">
+    <button class="ai-switch{{ ' on' if news_ai_enabled }}" type="submit" role="switch" aria-checked="{{ 'true' if news_ai_enabled else 'false' }}" title="{{ '当前：AI 分析快讯（点击切换为仅关键词筛选）' if news_ai_enabled else '当前：仅关键词筛选（点击切换为 AI 分析快讯）' }}">
+      <span class="switch-track"><span class="switch-knob"></span></span>快讯 AI
+    </button>
+  </form>
+  {% if running %}<span class="btn" disabled><span class="spin"></span>同步中</span>
+  {% else %}
+  <form method="post" action="/newsflash/sync" style="margin:0"><button class="btn primary">立即同步</button></form>
+  {% if news_ai_enabled %}<form method="post" action="/newsflash/analyze" style="margin:0"><button class="btn" title="用快讯专用模型分析命中主题、还没分析的快讯">分析快讯{% if pending_ai %}（{{ pending_ai }}）{% endif %}</button></form>{% endif %}
+  {% endif %}
+  <a class="btn" href="/newsflash/export{% if export_qs %}?{{ export_qs }}{% endif %}" title="按当前主题 / 时间 / 关键词筛选导出 CSV">导出 CSV</a>
+  <a class="btn" href="https://www.techflowpost.com/newsletter" target="_blank" rel="noopener">深潮 7×24h 快讯<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="M7 17 17 7M8 7h9v9"/></svg></a>
+{% endblock %}
+{% block body %}
+{% set qs = ('&q=' ~ (q|urlencode)) if q else '' %}
+{% set ds = ('&days=' ~ days) if days else '' %}
+{% set base_qs = 'scope=' ~ scope ~ (('&topic=' ~ (topic|urlencode)) if topic else '') ~ ds ~ qs %}
+<section class="stats" aria-label="快讯概览">
+  <div class="stat">
+    <div class="stat-label">累计采集快讯</div>
+    <div class="stat-line"><span class="stat-value">{{ total }}</span><span class="stat-unit">条</span></div>
+    <div class="stat-note">相关（俄 / 乌 / 波）{{ matched_total }} 条 · 近 7 天相关 {{ recent7 }} 条</div>
+  </div>
+  {% for t in topics %}
+  <div class="stat">
+    <div class="stat-label">{{ t }}相关</div>
+    <div class="stat-line"><span class="stat-value">{{ counts[t] }}</span><span class="stat-unit">条</span></div>
+    <div class="stat-note">近 7 天 {{ counts7[t] }} 条</div>
+  </div>
+  {% endfor %}
+</section>
+
+<section class="panel">
+  <form class="toolbar" method="get" id="ff">
+    <input type="hidden" name="scope" value="{{ scope }}">
+    <input type="hidden" name="topic" value="{{ topic }}">
+    <div class="tabs" role="tablist">
+      <a href="/newsflash?scope=matched{{ ds }}{{ qs }}" class="{{ 'on' if scope=='matched' and not topic }}">全部相关<b>{{ matched_total }}</b></a>
+      {% for t in topics %}<a href="/newsflash?scope=matched&topic={{ t|urlencode }}{{ ds }}{{ qs }}" class="{{ 'on' if scope=='matched' and topic==t }}">{{ t }}<b>{{ counts[t] }}</b></a>{% endfor %}
+      <a href="/newsflash?scope=all{{ ('&topic=' ~ (topic|urlencode)) if topic else '' }}{{ ds }}{{ qs }}" class="{{ 'on' if scope=='all' }}">全部快讯<b>{{ total }}</b></a>
+    </div>
+    <select name="days" aria-label="时间范围" data-autosubmit><option value="">全部时间</option><option value="1" {% if days=='1' %}selected{% endif %}>近 24 小时</option><option value="7" {% if days=='7' %}selected{% endif %}>近 7 天</option><option value="30" {% if days=='30' %}selected{% endif %}>近 30 天</option></select>
+    <label class="chk nf-auto" title="每 60 秒自动刷新本页"><input type="checkbox" id="nf-auto"> 自动刷新</label>
+    <label class="search"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg><input type="text" name="q" value="{{ q }}" aria-label="搜索快讯" placeholder="搜索标题、摘要、来源"></label>
+  </form>
+  {% if rows %}
+  <div class="table-wrap">
+  <table class="data nf-table" style="min-width:920px">
+    <thead><tr><th scope="col" style="width:112px">发布时间（北京）</th><th scope="col" style="width:132px">主题</th><th scope="col">快讯</th><th scope="col" style="width:132px">来源</th></tr></thead>
+    <tbody>
+    {% for r in rows %}
+    <tr>
+      <td class="time">{{ r['created_at']|dt8 }}<br><span title="UTC {{ r['created_at'] }}">UTC {{ r['created_at'][5:16]|replace('T',' ') }}</span></td>
+      <td><div class="nf-tags">{% for t in r['tags'].split(',') if r['tags'] %}<span class="tag line">{{ t }}</span>{% else %}<span class="small muted">—</span>{% endfor %}</div></td>
+      <td>
+        <a class="t-title" href="{{ r['tf_url'] }}" target="_blank" rel="noopener">{{ r['title'] }}</a>
+        {% if r['abstract'] %}<div class="t-desc nf-abs">{{ r['abstract'] }}</div>{% endif %}
+        {% if r['ai_summary'] %}<div class="nf-ai"><span class="tag {{ 'bad' if r['ai_level']=='高' else ('warn' if r['ai_level']=='中' else '') }}">{{ r['ai_level'] or '—' }}</span><span>{{ r['ai_summary'] }}</span>{% if r['ai_impact'] %}<span class="nf-impact">影响：{{ r['ai_impact'] }}</span>{% endif %}</div>{% endif %}
+        <div class="nf-meta">{% if r['category'] %}<span>{{ r['category'] }}</span>{% endif %}<span>深潮 #{{ r['id'] }}</span></div>
+      </td>
+      <td class="small">{% if r['source_url'] %}<a class="src-link" href="{{ r['source_url'] }}" target="_blank" rel="noopener">{{ r['source'] or '原文' }}<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="M7 17 17 7M8 7h9v9"/></svg></a>{% elif r['source'] %}<span class="muted">{{ r['source'] }}</span>{% else %}<span class="muted">—</span>{% endif %}</td>
+    </tr>
+    {% endfor %}
+    </tbody>
+  </table></div>
+  <div class="panel-foot nf-foot">
+    <span>第 {{ page }} / {{ pages }} 页 · 共 {{ filtered_total }} 条 · 主题按标题和摘要关键词筛选（“俄罗斯”含白俄罗斯）{% if not news_ai_enabled %} · 快讯 AI 已关闭，仅按关键词筛选{% elif news_ai_ready %} · 快讯分析模型 {{ news_ai_model }}{% else %} · 快讯分析模型未配置（NEWS_AI_*）{% endif %}</span>
+    <div class="pager">
+      {% if page > 1 %}<a class="btn sm" href="/newsflash?{{ base_qs }}&page={{ page - 1 }}">← 上一页</a>{% endif %}
+      <span class="mono">{{ page }} / {{ pages }}</span>
+      {% if page < pages %}<a class="btn sm" href="/newsflash?{{ base_qs }}&page={{ page + 1 }}">下一页 →</a>{% endif %}
+    </div>
+  </div>
+  {% else %}
+  <div class="empty"><b>没有符合条件的快讯</b>换个主题、时间范围或关键词，或点右上角“立即同步”。</div>
+  {% endif %}
+</section>
+
+<section class="panel">
+  <div class="panel-head"><h2>同步记录</h2><span class="small muted">最近 8 次 · {{ '每 ' ~ interval ~ ' 分钟自动增量同步' if interval > 0 else '自动同步已关闭（cron 手动）' }} · <a href="/runs?type=newsflash" style="text-decoration:underline;text-underline-offset:2px">查看全部运行记录</a></span></div>
+  <div class="table-wrap"><table class="data" style="min-width:760px">
+    <thead><tr><th style="width:120px">时间（北京）</th><th style="width:96px">结果</th><th style="width:72px;text-align:right">拉取</th><th style="width:72px;text-align:right">新增</th><th style="width:72px;text-align:right">命中</th><th>说明</th></tr></thead>
+    <tbody>{% for x in nf_runs %}<tr>
+      <td class="time">{{ x['started_at']|dt8 }}</td>
+      <td><span class="tag {{ 'ok' if x['status']=='ok' else ('bad' if x['status']=='error' else 'warn') }}">{{ {'ok':'成功','partial':'部分失败','error':'失败','running':'运行中'}.get(x['status'], x['status']) }}</span></td>
+      <td class="mono" style="text-align:right">{{ x['fetched'] }}</td>
+      <td class="mono" style="text-align:right">{{ x['inserted'] }}</td>
+      <td class="mono" style="text-align:right">{{ x['matched'] }}</td>
+      <td class="small muted">{{ x['msg'] or '—' }}</td></tr>
+    {% else %}<tr><td colspan="6"><div class="empty"><b>还没有同步记录</b>点右上角“立即同步”跑第一轮。</div></td></tr>{% endfor %}</tbody>
+  </table></div>
+</section>
+{% endblock %}
+{% block script %}
+<script>
+(function () {
+  var box = document.getElementById("nf-auto");
+  var KEY = "nfAuto", timer = null;
+  try { box.checked = localStorage.getItem(KEY) === "1"; } catch (e) {}
+  function sync() {
+    if (timer) { clearInterval(timer); timer = null; }
+    if (box.checked) timer = setInterval(function () { location.reload(); }, 60000);
+  }
+  box.addEventListener("change", function () {
+    try { localStorage.setItem(KEY, box.checked ? "1" : "0"); } catch (e) {}
+    sync();
+  });
+  sync();
+})();
+</script>
+{% if running %}<script>setTimeout(function () { location.reload(); }, 3000);</script>{% endif %}
+{% endblock %}

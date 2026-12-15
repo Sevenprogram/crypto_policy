@@ -1,0 +1,54 @@
+{
+ "Binance": {
+  "region": "俄罗斯：可参与（禁止国家清单未列俄罗斯；须为\"合格地区\"且能使用 Binance 合约）\n乌克兰：可参与（克里米亚、顿涅茨克、卢甘斯克除外）",
+  "basis": "活动条款原文：\"Only users from qualified regions who completed KYC shall be eligible\"，且仅限能使用 Binance 现货/合约的用户，未列具体国家。Binance 禁止国家清单（2026-01-05 更新）：美国、加拿大、荷兰、古巴、朝鲜、伊朗、克里米亚、所谓顿涅茨克和卢甘斯克人民共和国，未列俄罗斯。注意：Binance 2023 年已出售俄罗斯业务，俄罗斯用户另受欧盟制裁相关限制（如 P2P 美元/欧元），实际以账户能否开通合约为准。"
+ },
+ "Bybit": {
+  "region": "俄罗斯：可参与\n乌克兰：可参与（克里米亚含塞瓦斯托波尔，以及顿涅茨克、卢甘斯克、赫尔松、扎波罗热的非政府控制区除外）",
+  "basis": "Bybit \"Restricted Countries\"（2026-10-16 更新）：排除美国、中国大陆、香港、新加坡、加拿大、朝鲜、古巴、伊朗、乌兹别克斯坦、苏丹、叙利亚，以及乌克兰克里米亚（含塞瓦斯托波尔）和顿涅茨克、卢甘斯克、赫尔松、扎波罗热非政府控制区；未列俄罗斯。 https://www.bybit.com/en/help-center/article/Service-Restricted-Countries"
+ },
+ "OKX": {
+  "region": "俄罗斯：可参与（OKX 只限制俄罗斯法币支付）\n乌克兰：可参与（克里米亚、顿涅茨克、卢甘斯克州除外）",
+  "basis": "OKX《风险与合规披露》（2026-07-08 更新）：不服务地区含克里米亚、顿涅茨克州、卢甘斯克州等；对俄罗斯只限制\"法币支付\"。 https://www.okx.com/ru/help/risk-compliance-disclosure"
+ },
+ "Bitget": {
+  "region": "俄罗斯：不可参与\n乌克兰：可参与（克里米亚、卢甘斯克、顿涅茨克、赫尔松、扎波罗热除外）",
+  "basis": "Bitget 使用条款\"Prohibited Countries\"（2026-11-04 更新）含俄罗斯、白俄罗斯及乌克兰的克里米亚、卢甘斯克、顿涅茨克、赫尔松、扎波罗热；活动公告无单独地区条款。 https://www.bitget.com/terms/legal/360014944032"
+ },
+ "MEXC": {
+  "region": "俄罗斯：不可参与\n乌克兰：可参与（克里米亚、顿涅茨克、卢甘斯克、扎波罗热、赫尔松、塞瓦斯托波尔除外）",
+  "basis": "MEXC 用户协议\"Prohibited Jurisdiction\"条（2026-11-12 更新）：不接受俄罗斯、白俄罗斯及乌克兰俄控地区（克里米亚、顿涅茨克、卢甘斯克、扎波罗热、赫尔松、塞瓦斯托波尔）用户；活动公告本身无地区条款。 https://www.mexc.com/terms"
+ },
+ "Gate": {
+  "region": "俄罗斯：不可参与\n乌克兰：可参与（克里米亚、顿涅茨克、卢甘斯克除外）",
+  "basis": "Gate 用户协议第 2.5 条（2026-07-22 版）受限地区含俄罗斯、克里米亚、卢甘斯克、顿涅茨克，不含乌克兰其他地区；活动公告写明\"英国及其他受限地区用户无法参与\"。 https://www.gate.com/zh/legal/user-agreement"
+ },
+ "KuCoin": {
+  "region": "俄罗斯：不可参与（KuCoin 10/29 已宣布退出俄罗斯、白俄罗斯）\n乌克兰：可参与（克里米亚、顿涅茨克、卢甘斯克、扎波罗热、赫尔松除外）",
+  "basis": "KuCoin Terms of Use（Last updated 2026-10-29）\"Restricted Locations\" 含俄罗斯、白俄罗斯、哈萨克斯坦、乌兹别克斯坦及乌克兰的克里米亚、顿涅茨克、卢甘斯克、扎波罗热、赫尔松；KuCoin 12/08 声明写明 10/29 已宣布退出俄罗斯和白俄罗斯。 https://www.kucoin.com/legal/terms-of-use"
+ },
+ "HTX": {
+  "region": "俄罗斯：不可参与\n乌克兰：可参与（克里米亚、顿涅茨克、卢甘斯克、赫尔松、扎波罗热、塞瓦斯托波尔除外）",
+  "basis": "HTX 平台用户协议第 1.2 条（2026-09 版）：禁止使用全部服务的地区含俄罗斯联邦、全部欧盟成员国，以及克里米亚、顿涅茨克、卢甘斯克、赫尔松、扎波罗热、塞瓦斯托波尔（原文按地区名列出）。 https://www.htx.com/support/360000298561"
+ },
+ "BloFin": {
+  "region": "俄罗斯：不可参与\n乌克兰：可参与（俄控地区除外：克里米亚、顿涅茨克、卢甘斯克、赫尔松、扎波罗热、塞瓦斯托波尔）",
+  "basis": "BloFin Terms of Use \"Restriction of Use\"：Restricted Location 含俄罗斯、白俄罗斯及乌克兰俄控地区（克里米亚、顿涅茨克、卢甘斯克、赫尔松、扎波罗热）和塞瓦斯托波尔；活动公告无地区条款。 https://blofin.com/en/support/Terms/7296238795279-TERMS-OF-USE"
+ },
+ "WEEX": {
+  "region": "俄罗斯：不可参与\n乌克兰：可参与（俄控地区除外）",
+  "basis": "WEEX Terms of Use（2026-07-07 更新）Excluded Jurisdictions 含白俄罗斯、俄罗斯及乌克兰俄控地区。 https://www.weex.com/help/articles/4417379529241"
+ },
+ "LBank": {
+  "region": "俄罗斯：可参与\n乌克兰：可参与（克里米亚、顿涅茨克、卢甘斯克除外）",
+  "basis": "LBank 用户服务协议（2026-11-18 更新）不服务地区含克里米亚、顿涅茨克、卢甘斯克等，未列俄罗斯和乌克兰其他地区。 https://www.lbank.com/support/articles/21436496711705"
+ },
+ "Bitunix": {
+  "region": "俄罗斯：待核实\n乌克兰：待核实",
+  "basis": "尚未录入 Bitunix 受限国家条款，请人工补充。"
+ },
+ "WhiteBIT": {
+  "region": "俄罗斯：待核实\n乌克兰：待核实",
+  "basis": "尚未录入 WhiteBIT 受限国家条款，请人工补充。"
+ }
+}

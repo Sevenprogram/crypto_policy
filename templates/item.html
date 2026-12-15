@@ -1,0 +1,86 @@
+{% extends "base.html" %}
+{% block title %}{{ r['name_cn'] or r['title'] }}{% endblock %}
+{% block h1 %}<span class="ex"><i>{{ r['exchange'][:1] }}</i>{{ r['name_cn'] or r['title'] }}</span>{% endblock %}
+{% block sub %}<a href="javascript:history.back()">← 返回列表</a> · {{ r['exchange'] }} · 发布 {{ r['published_at']|dt }} UTC{% if r['date_is_first_seen'] %}（来源没给日期，这是首次发现时间）{% endif %}{% endblock %}
+{% block actions %}<a class="btn" href="{{ r['url'] }}" target="_blank" rel="noopener">打开原文<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="M7 17 17 7M8 7h9v9"/></svg></a>{% endblock %}
+{% block body %}
+{% if request.query_params.get('saved') %}<div class="flash ok"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" aria-hidden="true"><path d="m5 12 5 5L20 7"/></svg>已保存。人工修改过的条目不会再被 AI 覆盖。</div>{% endif %}
+<div class="detail-grid">
+<div class="stack-col">
+  <div class="panel">
+    <div class="facts">
+      <div><small>开始（UTC）</small><b>{{ r['start_at'] or '未公布' }}</b></div>
+      <div><small>结束（UTC）</small><b>{{ r['end_at'] or '未公布' }}</b></div>
+      <div><small>俄罗斯</small><span class="elig {{ r['ru_ok'] }}">{{ OK_CN.get(r['ru_ok'],'未分析') }}</span></div>
+      <div><small>乌克兰</small><span class="elig {{ r['ua_ok'] }}">{{ OK_CN.get(r['ua_ok'],'未分析') }}</span></div>
+    </div>
+    <div class="panel-body">
+      <dl class="kv">
+        <dt>原文标题</dt><dd>{{ r['title'] }}</dd>
+        <dt>活动名称</dt><dd>{{ r['name_cn'] or '—' }}</dd>
+        {% if r['product_line'] %}<dt>产品线</dt><dd>{{ r['product_line'] }}</dd>{% endif %}
+        {% if r['task_type'] %}<dt>任务类型</dt><dd>{{ r['task_type'] }}</dd>{% endif %}
+        {% if r['audience'] %}<dt>活动对象</dt><dd>{{ r['audience'] }}</dd>{% endif %}
+        {% if r['goal'] %}<dt>活动目标</dt><dd>{{ r['goal'] }}</dd>{% endif %}
+        {% if r['entry'] %}<dt>入口 / 导向</dt><dd>{{ r['entry'] }}</dd>{% endif %}
+        {% if r['mechanism'] %}<dt>活动机制</dt><dd>{{ r['mechanism'] }}</dd>{% endif %}
+        {% if r['threshold'] %}<dt>用户门槛</dt><dd>{{ r['threshold'] }}</dd>{% endif %}
+        <dt>奖池</dt><dd class="mono" style="font-size:12.5px">{{ r['pool'] or '—' }}</dd>
+        {% if r['reward_type'] %}<dt>奖励类型</dt><dd>{{ r['reward_type'] }}</dd>{% endif %}
+        {% if r['pool_dist'] %}<dt>奖池分布方式</dt><dd>{{ r['pool_dist'] }}</dd>{% endif %}
+        {% if r['task_detail'] %}<dt>任务详情</dt><dd><div class="quote">{{ r['task_detail'] }}</div></dd>{% endif %}
+        {% if r['strategy'] %}<dt>激励策略归纳</dt><dd>{{ r['strategy'] }}</dd>{% endif %}
+        {% if r['summary'] and r['analyzer'] != 'rules' %}<dt>活动分析小结</dt><dd>{{ r['summary'] }}</dd>{% endif %}
+        <dt>地区范围</dt><dd>{% if r['region_scope'] in RESTRICTED %}<span class="tag line">{{ SCOPE_CN[r['region_scope']] }}</span>{% else %}{{ SCOPE_CN.get(r['region_scope'],'—') }}{% endif %}</dd>
+        {% if r['region_quote'] %}<dt>证据</dt><dd><div class="quote">{{ r['region_quote'] }}</div></dd>{% endif %}
+        <dt>交易所条款</dt><dd class="small">{{ terms['region'] if terms else '未录入' }}</dd>
+        <dt>来源</dt><dd>{% if r['source']=='telegram' %}Telegram @{{ extra.get('channel','') }}{% else %}官网（{{ r['source'] }}）{% endif %} · <a href="{{ r['url'] }}" target="_blank" rel="noopener">{{ r['url'] }}</a></dd>
+        {% if extra.get('links') %}<dt>帖子内链接</dt><dd>{% for l in extra['links'] %}<a href="{{ l }}" target="_blank" rel="noopener">{{ l }}</a><br>{% endfor %}</dd>{% endif %}
+        <dt>分析</dt><dd class="small">{{ r['analyzer'] or '未分析' }}{% if r['edited'] %} · 已人工修改{% endif %} · 预筛 {{ r['prefilter'] }}</dd>
+      </dl>
+    </div>
+  </div>
+  <div class="panel">
+    <div class="panel-head"><h3>原文</h3><span class="small muted">{{ ((r['detail'] or r['text'] or '')|length) }} 字</span></div>
+    <div class="panel-body"><pre class="raw">{{ r['detail'] or r['text'] or '（没有抓到正文，请打开原文查看）' }}</pre></div>
+  </div>
+</div>
+
+<div class="sticky-col">
+<form class="panel" method="post" action="/item/{{ r['id'] }}">
+  <div class="form-head"><h3>核实与修改</h3>
+    <select name="status" aria-label="核实状态">{% for s in ['待核实','已核实','排除'] %}<option {% if (r['status'] or '待核实')==s %}selected{% endif %}>{{ s }}</option>{% endfor %}</select></div>
+  <div class="form-body">
+    <div class="fsec">基本信息（对应周报 23 列）</div>
+    <div class="frow"><label>类型</label><div style="display:flex;gap:16px"><label class="chk"><input type="checkbox" name="is_campaign" {% if r['is_campaign'] %}checked{% endif %}>是有奖活动</label><label class="chk"><input type="checkbox" name="is_futures" {% if r['is_futures'] %}checked{% endif %}>含合约</label></div></div>
+    <div class="frow"><label>中文名</label><input type="text" name="name_cn" value="{{ r['name_cn'] or '' }}"></div>
+    <div class="frow"><label>时间（UTC）</label><div class="two"><input type="text" name="start_at" value="{{ r['start_at'] or '' }}" placeholder="开始 YYYY-MM-DD HH:MM"><input type="text" name="end_at" value="{{ r['end_at'] or '' }}" placeholder="结束"></div></div>
+    <div class="frow"><label>产品线</label><input type="text" name="product_line" value="{{ r['product_line'] or '' }}" placeholder="如：合约（USDⓈ-M 永续）/ 股票永续 / CFD / 跟单"></div>
+    <div class="frow"><label>任务类型</label><input type="text" name="task_type" value="{{ r['task_type'] or '' }}" placeholder="如：累计交易量达标 / 交易量排名 / 首单 / 入金"></div>
+    <div class="frow"><label>活动对象</label><input type="text" name="audience" value="{{ r['audience'] or '' }}" placeholder="如：新用户 / 合约新用户 / 全体用户 / VIP"></div>
+    <div class="frow"><label>活动目标</label><input type="text" name="goal" value="{{ r['goal'] or '' }}" placeholder="如：拉合约首单 + 召回沉睡用户"></div>
+    <div class="frow"><label>入口 / 导向</label><input type="text" name="entry" value="{{ r['entry'] or '' }}" placeholder="如：公告 → 活动页报名"></div>
+    <div class="frow tall"><label>活动机制</label><textarea name="mechanism" rows="2">{{ r['mechanism'] or '' }}</textarea></div>
+    <div class="frow"><label>用户门槛</label><input type="text" name="threshold" value="{{ r['threshold'] or '' }}" placeholder="如：KYC、合约交易量≥500 USDT"></div>
+    <div class="frow"><label>奖励类型</label><input type="text" name="reward_type" value="{{ r['reward_type'] or '' }}" placeholder="如：USDT 现金券、仓位体验金"></div>
+    <div class="frow"><label>奖池</label><input type="text" name="pool" value="{{ r['pool'] or '' }}" placeholder="如：100,000 USDC"></div>
+    <div class="frow"><label>奖池分布</label><input type="text" name="pool_dist" value="{{ r['pool_dist'] or '' }}" placeholder="如：按名次固定奖励 / 按交易量占比瓜分 / 先到先得"></div>
+    <div class="frow tall"><label>任务详情</label><textarea name="task_detail" rows="3" placeholder="各档任务、门槛、奖励、名额与关键时间，保留原文数字">{{ r['task_detail'] or '' }}</textarea></div>
+    <div class="frow tall"><label>激励策略</label><textarea name="strategy" rows="2" placeholder="这套活动在用什么打法">{{ r['strategy'] or '' }}</textarea></div>
+    <div class="frow tall"><label>活动小结</label><textarea name="summary" rows="2">{{ r['summary'] or '' }}</textarea></div>
+    <div class="fsec">地区资格</div>
+    <div class="frow"><label>地区范围</label><select name="region_scope">{% for k,v in SCOPE_CN.items() %}<option value="{{ k }}" {% if r['region_scope']==k %}selected{% endif %}>{{ v }}</option>{% endfor %}</select></div>
+    <div class="frow"><label>俄 / 乌</label><div class="two">
+      <select name="ru_ok" aria-label="俄罗斯">{% for k,v in OK_CN.items() %}<option value="{{ k }}" {% if r['ru_ok']==k %}selected{% endif %}>俄罗斯：{{ v }}</option>{% endfor %}</select>
+      <select name="ua_ok" aria-label="乌克兰">{% for k,v in OK_CN.items() %}<option value="{{ k }}" {% if r['ua_ok']==k %}selected{% endif %}>乌克兰：{{ v }}</option>{% endfor %}</select></div></div>
+    <div class="frow tall"><label>证据</label><textarea name="region_quote" rows="3" placeholder="活动规则中写明哪些用户可以参加/不能参加的原句，如：仅限乌克兰地区用户参与">{{ r['region_quote'] or '' }}</textarea></div>
+    <div class="frow tall"><label>备注</label><textarea name="notes" rows="2" placeholder="核实情况、补充说明">{{ r['notes'] or '' }}</textarea></div>
+  </div>
+  <div class="form-foot">
+    <button class="btn sm" formaction="/item/{{ r['id'] }}/reanalyze" formnovalidate data-confirm="重新分析会覆盖人工修改，确定吗？">重新分析</button>
+    <button class="btn primary">保存</button>
+  </div>
+</form>
+</div>
+</div>
+{% endblock %}

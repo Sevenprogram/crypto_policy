@@ -1,0 +1,66 @@
+{% extends "base.html" %}
+{% block title %}运行记录{% endblock %}
+{% block h1 %}运行记录{% endblock %}
+{% block sub %}按类型查看：活动获取 / 快讯获取，最近 20 次{% endblock %}
+{% block actions %}
+{% if type == 'newsflash' %}
+  {% if running %}<span class="btn" disabled><span class="spin"></span>同步中</span>{% else %}<form method="post" action="/newsflash/sync" style="margin:0"><button class="btn primary">立即同步</button></form>{% endif %}
+{% else %}
+  {% if running %}<span class="btn" disabled><span class="spin"></span>正在运行</span>{% else %}<form method="post" action="/run" style="margin:0"><button class="btn primary">立即采集</button></form>{% endif %}
+{% endif %}
+{% endblock %}
+{% block body %}
+<div class="toolbar" style="padding:0 0 12px;border-bottom:0">
+  <div class="tabs" role="tablist" aria-label="运行记录类型">
+    {% for k, lbl, n in run_types %}
+    <a href="/runs?type={{ k }}" class="{{ 'on' if type == k }}" role="tab" aria-selected="{{ 'true' if type == k else 'false' }}">{{ lbl }}<b>{{ n }}</b></a>
+    {% endfor %}
+  </div>
+</div>
+
+{% if type == 'newsflash' %}
+<div class="panel">
+  <div class="table-wrap"><table class="data" style="min-width:760px">
+    <thead><tr><th style="width:56px">#</th><th style="width:132px">时间（北京）</th><th style="width:96px">结果</th><th style="width:72px;text-align:right">拉取</th><th style="width:72px;text-align:right">新增</th><th style="width:72px;text-align:right">命中</th><th>说明</th></tr></thead>
+    <tbody>{% for x in nf_runs %}<tr>
+      <td class="mono">{{ x['id'] }}</td>
+      <td class="time">{{ x['started_at']|dt8 }}{% if x['finished_at'] %}<br><span title="UTC {{ x['started_at'] }}">UTC {{ x['started_at'][5:16]|replace('T',' ') }}</span>{% endif %}</td>
+      <td><span class="tag {{ 'ok' if x['status']=='ok' else ('bad' if x['status']=='error' else 'warn') }}">{{ {'ok':'成功','partial':'部分失败','error':'失败','running':'运行中'}.get(x['status'], x['status']) }}</span></td>
+      <td class="mono" style="text-align:right">{{ x['fetched'] }}</td>
+      <td class="mono" style="text-align:right">{{ x['inserted'] }}</td>
+      <td class="mono" style="text-align:right">{{ x['matched'] }}</td>
+      <td class="small muted">{{ x['msg'] or '—' }}</td></tr>
+    {% else %}<tr><td colspan="7"><div class="empty"><b>还没有快讯获取记录</b>点右上角“立即同步”跑第一轮。</div></td></tr>{% endfor %}</tbody>
+  </table></div>
+</div>
+{% else %}
+{% for run in runs %}
+{% set ok = run.log|selectattr('status','equalto','成功')|list|length %}
+{% set bad = run.log|selectattr('status','in',['失败','部分失败'])|list|length %}
+{% set manual = run.log|selectattr('status','equalto','被拒绝→人工')|list|length %}
+<details class="run" {% if loop.first %}open{% endif %}>
+  <summary>
+    <span class="run-chev" aria-hidden="true">▶</span><span class="run-id">#{{ run.id }}</span>
+    <span class="run-meta">{{ run.started_at|dt }} 开始 · {{ (run.finished_at|dt) or '进行中' }} 结束（UTC）</span>
+    <span class="run-tags">
+      <span class="tag ok">成功 {{ ok }}</span>
+      {% if bad %}<span class="tag bad">失败 {{ bad }}</span>{% endif %}
+      {% if manual %}<span class="tag warn">转人工 {{ manual }}</span>{% endif %}
+      {% if run.status=='running' %}<span class="tag warn">运行中</span>{% endif %}
+    </span>
+  </summary>
+  <div class="table-wrap"><table class="data" style="min-width:720px">
+    <thead><tr><th>来源</th><th>交易所</th><th>结果</th><th style="text-align:right">条数</th><th style="text-align:right">新增 / 分析</th><th>说明</th></tr></thead>
+    <tbody>{% for x in run.log %}<tr>
+      <td>{{ x.source }}</td>
+      <td>{% if x.exchange %}<span class="ex"><i>{{ x.exchange[:1] }}</i>{{ x.exchange }}</span>{% endif %}</td>
+      <td><span class="tag {{ 'ok' if x.status=='成功' else ('bad' if '失败' in x.status else 'warn') }}">{{ x.status }}</span></td>
+      <td class="mono" style="text-align:right">{{ x.n }}</td><td class="mono" style="text-align:right">{{ x.new }}</td><td class="small muted">{{ x.msg }}</td></tr>{% endfor %}</tbody>
+  </table></div>
+</details>
+{% else %}<div class="panel"><div class="empty"><b>还没有活动获取记录</b>点右上角“立即采集”跑第一轮。</div></div>{% endfor %}
+{% endif %}
+{% endblock %}
+{% block script %}
+{% if running %}<script>setTimeout(function () { location.reload(); }, 3000);</script>{% endif %}
+{% endblock %}

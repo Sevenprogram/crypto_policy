@@ -1,0 +1,9 @@
+services:
+  app:
+    build: .
+    restart: unless-stopped
+    env_file: .env
+    ports:
+      - "127.0.0.1:8800:8800"   # 只开本机端口，对外用 Nginx + HTTPS 反代
+    volumes:
+      - ./data:/app/data        # 数据库、导出文件、交易所条款都在这里

@@ -1,0 +1,25 @@
+{% extends "base.html" %}
+{% block title %}交易所条款{% endblock %}
+{% block h1 %}交易所条款{% endblock %}
+{% block sub %}活动条款没写地区时，AI 按这里的受限国家口径判断俄、乌用户能否参与。交易所改条款后在这里更新。{% endblock %}
+{% block body %}
+{% if request.query_params.get('saved') %}<div class="flash ok"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" aria-hidden="true"><path d="m5 12 5 5L20 7"/></svg>已保存，下次分析起生效。</div>{% endif %}
+<form method="post">
+<div class="terms-grid">
+{% for ex,t in terms.items() %}
+{% set ru = 'no' if '俄罗斯：不可' in t.region else ('yes' if '俄罗斯：可' in t.region else 'unclear') %}
+<div class="panel term-card">
+  <div class="panel-head">
+    <span class="ex"><i>{{ ex[:1] }}</i>{{ ex }}</span>
+    <span class="tag {{ {'yes':'ok','no':'bad','unclear':'warn'}[ru] }}">俄罗斯{{ OK_CN[ru] }}</span>
+  </div>
+  <div class="panel-body">
+    <div><label>俄 / 乌口径</label><textarea name="region_{{ ex }}" rows="2">{{ t.region }}</textarea></div>
+    <div><label>依据（条款原文与链接）</label><textarea name="basis_{{ ex }}" rows="4">{{ t.basis }}</textarea></div>
+  </div>
+</div>
+{% endfor %}
+</div>
+<div class="savebar"><button class="btn primary">保存全部</button></div>
+</form>
+{% endblock %}

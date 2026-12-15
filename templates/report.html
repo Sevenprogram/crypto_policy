@@ -1,0 +1,61 @@
+{% extends "base.html" %}
+{% block title %}竞品周报 {{ r['week'] }}{% endblock %}
+{% block sub %}<a href="/reports">← 全部周报</a> · 模型 {{ r['model'] }} · 开始 {{ r['started_at']|dt8 }}{% if r['finished_at'] %} · 结束 {{ r['finished_at']|dt8 }}（北京时间）{% endif %}{% endblock %}
+{% block h1 %}俄乌竞品周报 {{ r['week'][5:]|replace('-','/') }} – {{ week_end.strftime('%m/%d') }}{% endblock %}
+{% block actions %}
+  {% if r['status']=='running' %}<span class="btn" disabled><span class="spin"></span>{{ r['step'] or '生成中' }}</span>{% endif %}
+  {% if r['markdown'] %}<a class="btn primary" href="/reports/{{ r['id'] }}/download">下载 Markdown</a>{% endif %}
+{% endblock %}
+{% block style %}{% endblock %}
+{% block body %}
+{% if r['status']=='error' %}<div class="flash warn">这次没有生成成功，原因见下方运行日志。可以回到列表重新生成。</div>{% endif %}
+
+{% if content %}
+<div class="panel">
+  <div class="panel-head"><h2>周报正文</h2><span class="small muted">已核实 {{ counts.verified }} 条 · 单一来源 {{ counts.single }} 条 · 未写入 {{ counts.unsupported + counts.out_of_week + counts.unreadable }} 条</span></div>
+  <div class="panel-body" style="line-height:1.85;font-size:14px;max-width:880px">
+    {% for sec in content.sections %}
+      <h3 style="margin:6px 0 10px;font-size:15px">{{ sec.title }}</h3>
+      {% for it in sec['items'] %}
+        <p style="margin:0 0 12px"><b>{{ (it.headline or '')|replace('*','') }}</b>：{{ it.text|md }}{% for fid in it.fact_ids %} <a class="small muted" href="#f{{ fid }}">[{{ fid }}]</a>{% endfor %}</p>
+      {% endfor %}
+    {% endfor %}
+    {% if content.insights %}
+      <h3 style="margin:6px 0 10px;font-size:15px">启示</h3>
+      <ol style="margin:0 0 4px;padding-left:20px">{% for x in content.insights %}<li>{{ x|md }}</li>{% endfor %}</ol>
+    {% endif %}
+  </div>
+</div>
+{% endif %}
+
+<div class="panel">
+  <div class="panel-head"><h2>事实与核实</h2>
+    <div class="tabs">
+      <a href="?show=used" class="{{ 'on' if show!='all' }}">写进周报<b>{{ counts.verified + counts.single }}</b></a>
+      <a href="?show=all" class="{{ 'on' if show=='all' }}">全部候选<b>{{ facts|length }}</b></a>
+    </div>
+  </div>
+  <div class="table-wrap"><table class="data" style="min-width:900px">
+    <thead><tr><th style="width:52px">编号</th><th style="width:96px">主题</th><th style="width:92px">日期</th><th>事实（按原文修正后）</th><th style="width:92px">结果</th><th style="width:34%">来源与原文摘句</th></tr></thead>
+    <tbody>{% for f in shown %}<tr id="f{{ f.id }}">
+      <td class="mono">{{ f.id }}</td>
+      <td class="small">{{ topic_cn.get(f.topic, f.topic) }}</td>
+      <td class="mono small">{{ f.date or '—' }}</td>
+      <td><div>{{ f.final_claim or f.claim }}</div>{% if f.final_claim and f.final_claim != f.claim %}<div class="small muted" style="margin-top:4px">搜索时的说法：{{ f.claim }}</div>{% endif %}{% if f.note %}<div class="small muted">{{ f.note }}</div>{% endif %}</td>
+      <td><span class="tag {{ {'verified':'ok','single':'warn','pending':'line'}.get(f.status,'bad') }}">{{ status_cn.get(f.status, '核实中' if f.status=='pending' else f.status) }}</span></td>
+      <td class="small">{% for c in f.checks %}<div style="margin-bottom:6px">
+          {% if c.url %}<a href="{{ c.url }}" target="_blank" rel="noopener">{{ domain(c.url) }}</a>{% endif %}
+          <span class="tag {{ {'yes':'ok','partial':'warn'}.get(c.supports,'bad') }}" style="margin-left:4px">{{ {'yes':'支持','partial':'部分支持','no':'不支持','unreadable':'读不到'}.get(c.supports, c.supports) }}</span>
+          {% if c.note %}<span class="muted">{{ c.note }}</span>{% endif %}
+          {% if c.quote %}<div class="muted" style="margin-top:2px">“{{ c.quote }}”</div>{% endif %}
+        </div>{% else %}{% for u in f.urls %}<div><a href="{{ u }}" target="_blank" rel="noopener">{{ domain(u) }}</a></div>{% endfor %}{% endfor %}</td>
+    </tr>{% else %}<tr><td colspan="6"><div class="empty"><b>{{ '还在搜索' if r['status']=='running' else '没有事实' }}</b>{{ '搜索完成后这里会列出候选事实和核实结果。' if r['status']=='running' else '' }}</div></td></tr>{% endfor %}</tbody>
+  </table></div>
+</div>
+
+<details class="panel" {% if r['status']!='ok' %}open{% endif %}>
+  <summary class="panel-head" style="cursor:pointer"><h2>运行日志</h2></summary>
+  <pre class="panel-body small" style="white-space:pre-wrap;margin:0">{{ r['log'] or '—' }}</pre>
+</details>
+{% endblock %}
+{% block script %}{% if r['status']=='running' %}<script>setTimeout(function () { location.reload(); }, 5000);</script>{% endif %}{% endblock %}

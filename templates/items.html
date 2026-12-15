@@ -1,0 +1,31 @@
+{% extends "base.html" %}
+{% block title %}原始条目{% endblock %}
+{% block h1 %}全部条目{% endblock %}
+{% block sub %}采集到的原始公告和帖子（最近 300 条）。预筛为“跳过”的不会自动分析，觉得漏了可以勾选后送去分析。{% endblock %}
+{% block body %}
+{% set PF = {'futures':'合约相关','region':'地区相关','campaign':'活动','skip':'跳过','old':'过期'} %}
+<div class="panel">
+  <form class="toolbar plain" method="get" id="ff">
+    <select name="exchange" aria-label="交易所" data-autosubmit><option value="">全部交易所</option>{% for e in exchanges %}<option {% if f.exchange==e %}selected{% endif %}>{{ e }}</option>{% endfor %}</select>
+    <select name="pf" aria-label="预筛结果" data-autosubmit><option value="">全部预筛结果</option>{% for k,v in PF.items() %}<option value="{{ k }}" {% if f.pf==k %}selected{% endif %}>{{ v }}</option>{% endfor %}</select>
+    <input type="text" name="q" value="{{ f.q }}" placeholder="搜索标题或正文" style="min-width:220px">
+    <button class="btn">搜索</button>
+    <span class="count">{{ rows|length }} 条</span>
+  </form>
+  <form method="post" action="/items/analyze">
+  <div class="table-wrap"><table class="data" style="min-width:820px">
+    <thead><tr><th class="row-check"><input type="checkbox" data-check-all aria-label="全选"></th><th style="width:130px">发布（UTC）</th><th style="width:130px">交易所</th><th style="width:90px">来源</th><th>标题</th><th style="width:96px">预筛</th><th style="width:64px">已分析</th></tr></thead>
+    <tbody>{% for r in rows %}<tr>
+      <td><input type="checkbox" name="ids" value="{{ r['id'] }}" aria-label="选择 {{ r['title'] }}"></td>
+      <td class="time">{{ r['published_at']|dt }}{% if r['date_is_first_seen'] %}<span title="来源没给日期，用首次发现时间"> *</span>{% endif %}</td>
+      <td><span class="ex"><i>{{ r['exchange'][:1] }}</i>{{ r['exchange'] }}</span></td>
+      <td class="small muted">{{ 'Telegram' if r['source']=='telegram' else '官网' }}</td>
+      <td><a class="t-title" href="/item/{{ r['id'] }}">{{ r['title'] }}</a></td>
+      <td><span class="tag{{ ' line' if r['prefilter'] in ('futures','region') }}">{{ PF.get(r['prefilter'], '—') }}</span></td>
+      <td class="small muted">{{ '✓' if r['analyzed'] else '' }}</td></tr>
+    {% else %}<tr><td colspan="7"><div class="empty"><b>没有条目</b>换个筛选条件试试。</div></td></tr>{% endfor %}</tbody>
+  </table></div>
+  <div class="bar-foot"><button class="btn primary sm">把勾选的送去分析</button><span class="small muted">* 表示来源没给发布日期，显示的是首次发现时间</span></div>
+  </form>
+</div>
+{% endblock %}
