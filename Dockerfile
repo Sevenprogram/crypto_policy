@@ -1,4 +1,4 @@
-FROM python:3.12-slim
+FROM python:3.14-slim
 WORKDIR /app
 ENV PYTHONUNBUFFERED=1 TZ=Asia/Shanghai
 # playwright 的 node 驱动需要 libatomic1（slim 镜像里没有）
