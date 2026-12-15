@@ -6,3 +6,4 @@ data/*.log
 __pycache__/
 .DS_Store
 .workbuddy-ai/
+部署信息.md
