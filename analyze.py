@@ -1,7 +1,6 @@
 """本地关键词只决定优先级，不判定活动资格。"""
 
 import json
-import os
 import re
 
 import config
@@ -54,7 +53,3 @@ def prefilter(row):
     if row["source"] != "telegram" and camp:
         return "campaign"  # 官网活动栏目里的活动，标题未必写“合约”，也送去判断
     return "skip"
-
-
-def _env(name):
-    return os.getenv(name)

@@ -13,6 +13,7 @@ EXPORT_DIR = DB_PATH.parent / 'exports'
 
 # 研究进程必须明确启用。限制按北京时间自然日、跨进程共享。
 OMP_ENABLED = os.getenv('OMP_ENABLED', '0') == '1'
+OMP_WEB_SEARCH = os.getenv('OMP_WEB_SEARCH', '0') == '1'
 OMP_DAILY_LIMIT = max(0, int(os.getenv('OMP_DAILY_LIMIT', '20')))
 OMP_BATCH_SIZE = max(1, min(15, int(os.getenv('OMP_BATCH_SIZE', '5'))))
 GLOBAL_SAMPLE = max(0, int(os.getenv('GLOBAL_SAMPLE', '8')))

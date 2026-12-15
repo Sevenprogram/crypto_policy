@@ -24,6 +24,7 @@ class AnalysisRoute(unittest.TestCase):
             self.assertEqual(env['OMP_RESEARCH_KEY'], 'sample-secret')
             self.assertNotIn('A1_API_KEY', env)
             self.assertIn('analysis/gpt-6.2-sol', args)
+            self.assertIn('--no-tools', args)
             self.assertIn(f'--max-time={OMP_TIMEOUT_SECONDS}', args)
             self.assertGreater(kwargs['timeout'], OMP_TIMEOUT_SECONDS)
             msg = dict(role='assistant', provider='analysis', model='gpt-6.2-sol',
@@ -32,6 +33,27 @@ class AnalysisRoute(unittest.TestCase):
 
         with patch('omp_trial.subprocess.run', side_effect=run):
             self.assertTrue(invoke('test')[0]['ok'])
+
+    @patch.dict(os.environ, {'PATH': '/bin', 'OPENAI_API_KEY': 'example',
+                             'OPENAI_BASE_URL': 'https://example.org/v1'}, clear=True)
+    @patch('omp_trial.shutil.which', return_value='/bin/omp')
+    def test_search_tool_error_as_text_and_multiturn_usage(self, which):
+        def turn(reason, inp, out):
+            msg = dict(role='assistant', provider='analysis', model='gpt-6.2-sol',
+                       stopReason=reason, usage={'input': inp, 'output': out},
+                       content=[dict(type='text', text='{"status":"search_failed","leads":[]}')])
+            return dict(type='message_end', message=msg)
+        error = dict(type='tool_execution_end', toolName='web_search', isError=False,
+                     result={'content': [{'type':'text','text':'Error: All web search providers failed: ...'}]})
+        stream = '\n'.join(map(json.dumps, [turn('toolUse', 890, 184), error, turn('stop', 1198, 142)]))
+        with patch('omp_trial.subprocess.run', return_value=subprocess.CompletedProcess([], 0, stream)) as run:
+            data, usage = invoke('blind', search=True)
+        args = run.call_args.args[0]
+        self.assertIn('--tools=web_search', args)
+        self.assertNotIn('--no-tools', args)
+        self.assertEqual((usage['turns'], usage['input_tokens'], usage['output_tokens']), (2, 2088, 326))
+        self.assertEqual((usage['searches'], usage['search_errors']), (1, 1))
+        self.assertEqual(data['leads'], [])
 
     @patch.dict(os.environ, {'A1_API_KEY': 'obsolete'}, clear=True)
     @patch('omp_trial.subprocess.run')

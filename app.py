@@ -4,23 +4,21 @@
 """
 
 import csv
-import hmac
 import io
 import json
 import re
 import os
 import tempfile
-import time
 from datetime import date, datetime, timedelta, timezone
 from urllib.parse import urlencode
 
 from fastapi import FastAPI, Form, Request, HTTPException
-from starlette.middleware.sessions import SessionMiddleware
 from fastapi.responses import FileResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 
 import config
+from omp_trial import OMP_TIMEOUT_SECONDS
 import db
 import export_xlsx
 import newsflash
@@ -28,84 +26,16 @@ import worker
 import events
 import evidence
 import weekly
-from analyze import OK_CN, RESTRICTED_SCOPES, SCOPE_CN, _env
+from analyze import OK_CN, RESTRICTED_SCOPES, SCOPE_CN
 
-if os.getenv("PRODUCTION") == "1" and (
-    not all(_env(k) for k in ("APP_USER", "APP_PASSWORD", "APP_SECRET"))
-    or len(_env("APP_SECRET")) < 32
-    or _env("COOKIE_SECURE") != "1"
-):
-    raise RuntimeError("生产环境必须设置登录凭据、至少32位签名密钥和安全 Cookie")
 db.init()
 app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
 T = Jinja2Templates(directory=str(config.BASE / "templates"))
 
 
-# ---------- 登录（部署到服务器必须开）----------
-# 账号密码在 .env：APP_USER / APP_PASSWORD；APP_SECRET 用来签名登录 cookie。
-# 服务器走 HTTPS 时在 .env 设 COOKIE_SECURE=1。
-PUBLIC_PATHS = ("/login", "/static/", "/healthz")
-_FAILS = {}  # ip -> [失败时间戳]，10 分钟内最多 5 次
-
-
-@app.middleware("http")
-async def require_login(request: Request, call_next):
-    path = request.url.path
-    if path.startswith(PUBLIC_PATHS) or request.session.get("user"):
-        return await call_next(request)
-    if request.method == "GET":
-        nxt = path + (("?" + request.url.query) if request.url.query else "")
-        return go("/login?" + urlencode({"next": nxt}))
-    return Response("请先登录", status_code=401)
-
-
-app.add_middleware(
-    SessionMiddleware,
-    secret_key=_env("APP_SECRET") or "dev-only-change-me",
-    session_cookie="jp_session",
-    max_age=14 * 86400,
-    same_site="lax",
-    https_only=_env("COOKIE_SECURE") == "1",
-)
-
-
-def _safe_next(nxt):
-    return nxt if nxt.startswith("/") and not nxt.startswith("//") else "/"
-
-
 @app.get("/healthz")
 def healthz():
     return {"ok": True}
-
-
-@app.get("/login")
-def login_page(req: Request, next: str = "/", err: str = ""):
-    return T.TemplateResponse(
-        req, "login.html", dict(next=_safe_next(next), err=err, configured=bool(_env("APP_PASSWORD")))
-    )
-
-
-@app.post("/login")
-def login(req: Request, username: str = Form(""), password: str = Form(""), next: str = Form("/")):
-    ip = req.client.host if req.client else "?"
-    now = time.time()
-    fails = [t for t in _FAILS.get(ip, []) if now - t < 600]
-    if len(fails) >= 5:
-        return go("/login?" + urlencode({"next": next, "err": "尝试次数太多，请 10 分钟后再试"}))
-    user, pwd = _env("APP_USER") or "", _env("APP_PASSWORD") or ""
-    if pwd and hmac.compare_digest(username, user) and hmac.compare_digest(password, pwd):
-        _FAILS.pop(ip, None)
-        req.session.clear()
-        req.session["user"] = user
-        return go(_safe_next(next))
-    _FAILS[ip] = fails + [now]
-    return go("/login?" + urlencode({"next": next, "err": "账号或密码不对"}))
-
-
-@app.post("/logout")
-def logout(req: Request):
-    req.session.clear()
-    return go("/login")
 
 
 app.mount("/static", StaticFiles(directory=str(config.BASE / "static")), name="static")
@@ -498,8 +428,8 @@ def release(cid: int):
     with db.conn() as c:
         c.execute(
             """UPDATE omp_calls SET status='released',digest=NULL WHERE id=? AND
-                  (status='unknown' OR (status='started' AND datetime(started)<datetime('now','-10 minutes')))""",
-            (cid,),
+                  (status='unknown' OR (status='started' AND datetime(started)<datetime('now',?)))""",
+            (cid, f'-{OMP_TIMEOUT_SECONDS + 80} seconds'),
         )
     return go("/runs")
 

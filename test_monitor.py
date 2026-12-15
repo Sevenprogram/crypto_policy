@@ -48,9 +48,6 @@ class Monitor(unittest.TestCase):
                 LOOKBACK_DAYS=10,
             )
         )
-        self.enterContext(
-            patch.dict(os.environ, APP_USER="local", APP_PASSWORD="test", COOKIE_SECURE="0", PRODUCTION="0")
-        )
         db.init()
         today = datetime.now(events.BJ).date()
         self.week = today - timedelta(days=today.weekday())
@@ -90,11 +87,14 @@ class Monitor(unittest.TestCase):
     def client(self):
         import app
 
-        client = self.enterContext(TestClient(app.app))
-        self.assertEqual(
-            client.post("/login", data={"username": "local", "password": "test"}).status_code, 200
-        )
-        return client
+        return self.enterContext(TestClient(app.app))
+
+    def test_dashboard_opens_without_an_app_account(self):
+        client = self.client()
+        self.assertEqual(client.get("/", follow_redirects=False).status_code, 200)
+        self.assertEqual(client.get("/healthz").json(), {"ok": True})
+        self.assertEqual(client.get("/login").status_code, 404)
+        self.assertEqual(client.post("/logout").status_code, 404)
 
     def test_scopes(self):
         for scope, country in [
@@ -358,6 +358,54 @@ class Monitor(unittest.TestCase):
         ):
             research.discover([])
         self.assertIn(2, [r["id"] for r in research.candidates(regional_only=True)])
+
+    def test_search_ingests_real_body_not_snippets(self):
+        body = "Official page\n" + "Lorem ipsum " * 10
+        plan = {"status": "ok", "leads": [
+            {"exchange": "Binance", "url": URL, "evidence": QUOTE},
+            {"exchange": "Binance", "url": URL + "?utm_medium=ad"},
+            {"exchange": "Bybit", "url": URL},
+            {"exchange": "OKX", "url": "https://okx.com.example.org/news"},
+            {"exchange": "Binance", "url": "https://t.me/unknown/1"},
+        ]}
+        log = []
+        with patch("research.ask", return_value=plan) as ask, patch(
+            "evidence.read_research", return_value=(URL, body, [], "http")) as read:
+            research.search_web(log)
+            read.assert_called_once_with("Binance", URL)
+            self.assertTrue(ask.call_args.kwargs["search"])
+            self.assertNotIn("https://", ask.call_args.args[1])
+            research.search_web(log)
+        self.assertEqual([l["new"] for l in log], [1, 0])
+        hits = [r for r in research.candidates(regional_only=True) if r["source"] == "web_search"]
+        self.assertEqual(len(hits), 1)
+        self.assertEqual(hits[0]["text"], body)
+        self.assertEqual(prefilter(hits[0]), "skip")
+        self.assertEqual(hits[0]["prefilter"], "region")
+        with db.conn() as c:
+            self.assertFalse(events.rows(c))
+
+    def test_failed_search_never_accepts_invented_links(self):
+        with (patch("research.available", return_value=True), patch("research.analysis_url", return_value="https://example.org"),
+              patch.object(config, "OMP_DAILY_LIMIT", 1), patch("evidence.read_research") as read,
+              patch("research.invoke", return_value=({"status": "ok", "leads": [{"exchange":"Binance", "url":URL}]},
+                                                     {"searches":1,"search_errors":1})) as model):
+            log = []
+            research.search_web(log)
+            research.search_web(log)
+            model.assert_called_once()
+            read.assert_not_called()
+            self.assertEqual(log[0]["status"], "未完成")
+
+    def test_release_respects_long_running_session(self):
+        client = self.client()
+        with db.conn() as c:
+            for offset in ("-15 minutes", "-40 minutes"):
+                c.execute("INSERT INTO omp_calls(started,day,status) VALUES(datetime('now',?),date('now'),'started')", (offset,))
+        for i in (1, 2):
+            self.assertEqual(client.post(f"/calls/{i}/release").status_code, 200)
+        with db.conn() as c:
+            self.assertEqual([r[0] for r in c.execute("SELECT status FROM omp_calls ORDER BY id")], ["started", "released"])
 
     def test_model_batch_and_reporting(self):
         row = research.candidates()[0]

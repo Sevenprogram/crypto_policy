@@ -117,6 +117,16 @@ def analysis_url():
     raise ValueError('请将 OPENAI_BASE_URL 设为分析接口的 HTTPS 地址，不含凭据、查询参数或片段')
 
 
+def search_failed(event):
+    # OMP 18.2.0 的搜索商全失败时，isError 仍可能为 false。
+    result = event.get('result')
+    if event.get('isError') or not isinstance(result, dict):
+        return True
+    text = ' '.join(part.get('text') or '' for part in result.get('content') or []
+                    if isinstance(part, dict) and part.get('type') == 'text').strip()
+    return not text or text.lower().startswith('error:')
+
+
 def invoke(prompt, system=SYSTEM, *, search=False):
     base_url = analysis_url()
     key = os.getenv('OPENAI_API_KEY', '').strip()
@@ -161,7 +171,7 @@ def invoke(prompt, system=SYSTEM, *, search=False):
         events.add(str(event.get('type')))
         msg = event.get('message', {})
         if event.get('type') == 'tool_execution_end' and event.get('toolName') == 'web_search':
-            searches.append('error' if event.get('isError') else 'completed')
+            searches.append('error' if search_failed(event) else 'completed')
         if event.get('type') == 'message_end' and msg.get('role') == 'assistant':
             messages.append(msg)
     last = messages[-1] if messages else {}

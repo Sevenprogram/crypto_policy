@@ -79,6 +79,11 @@ def analyze_pending(log, limit=None, item_ids=None, online=False, regional_only=
     if recheck and online:
         research.revisit(log)
         if research.available():
+            if config.OMP_WEB_SEARCH:
+                try:
+                    research.search_web(log)
+                except (ValueError, TypeError, RuntimeError) as exc:
+                    log.append(dict(exchange="", source="俄乌自主搜索", n=0, new=0, status="未完成", msg=type(exc).__name__))
             try:
                 research.discover(log)
             except (ValueError, TypeError, RuntimeError) as exc:
